@@ -54,9 +54,6 @@ START_SURNAME_SHARE = 0.50
 START_SURNAME_MOST = 96
 START_FIRST_SHARE = 0.27
 START_FIRST_MOST = 52
-# The first name a step quieter than the surname, which is what the
-# announcer says and the stands match to the program.
-FIRST_NAME_ALPHA = 200
 # A sweep of the color across the row leads with a soft light edge this
 # wide, rising to this alpha, so the eye follows it to where it stops.
 SWEEP_EDGE = 60
@@ -94,17 +91,34 @@ FADE_LAYERS_KEPT = 48
 _fade_layers: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
-def split_name(full: str) -> tuple[str, str]:
-    """A name as first word and the rest, so a multi-word surname stays whole.
+def split_name(full: str, surname: str | None = None) -> tuple[str, str]:
+    """A name as first name and surname, split where the rider's stored surname starts.
 
-    A rider with one name has it as the surname: it is the name the stands
-    match, so it takes the surname's size.
+    ``surname`` is the rider's stored last name, so a two-word first name
+    ("Mary Ann") stays whole and a multi-word surname ("van der Berg") does
+    too. A rider with one name has it as the surname: it is the name the
+    stands match, so it takes the surname's size. A name sent without its
+    surname (None) is split after its first word.
     """
-    first, sep, rest = full.strip().partition(" ")
+    full = full.strip()
+    if surname is not None:
+        surname = surname.strip()
+        if not surname or surname == full:
+            return "", full
+        if full.endswith(surname):
+            first = full[: len(full) - len(surname)].strip()
+            if first:
+                return first, surname
+    first, sep, rest = full.partition(" ")
     rest = rest.strip()
     if not sep or not rest:
         return "", first
     return first, rest
+
+
+def entry_surnames(names: list[str], surnames: list[str]) -> list[str | None]:
+    """Each name's stored surname, or None for a name sent without one."""
+    return [surnames[k] if k < len(surnames) else None for k in range(len(names))]
 
 
 def _tinted(color: QColor, alpha: float) -> QColor:
@@ -415,6 +429,7 @@ def paint_stacked(
     first_px: float,
     last_px: float,
     floor_px: float = t.MIN_PX,
+    surname: str | None = None,
 ) -> None:
     """A rider's first name small above the surname large, centered by capitals in ``rect``.
 
@@ -423,8 +438,9 @@ def paint_stacked(
     never shrunk, so it stays one size down the list. Both keep the
     baselines their full sizes give, so a shrunk surname sits on its
     neighbors' line. A one-word name is set alone as a surname.
+    ``surname`` is where ``split_name`` splits the name.
     """
-    first, last = split_name(full)
+    first, last = split_name(full, surname)
     ff, lf = t.font(first_px, t.SEMI), t.font(last_px, t.HEAVY)
     fmf, fml = QFontMetricsF(ff), QFontMetricsF(lf)
     if first:
@@ -432,10 +448,10 @@ def paint_stacked(
         block = fmf.capHeight() + gap + fml.capHeight()
         first_base = rect.center().y() - block / 2 + fmf.capHeight()
         last_base = first_base + gap + fml.capHeight()
-        ink = QColor(t.TEXT)
-        ink.setAlpha(FIRST_NAME_ALPHA)
+        # Full ink: a dimmer white falls under 3:1 on a pale team's fade,
+        # so the surname's size and weight alone set it apart.
         line = QRectF(rect.x(), first_base - fmf.ascent(), rect.width(), fmf.height())
-        t.text(p, line, t.elide(first, rect.width(), ff), ff, ink, LEFT)
+        t.text(p, line, t.elide(first, rect.width(), ff), ff, t.TEXT, LEFT)
     else:
         last_base = rect.center().y() + fml.capHeight() / 2
     if not last:
@@ -475,6 +491,7 @@ def paint_start_riders(
     last_px: float,
     u: float,
     rider_label: str,
+    surnames: list[str] | None = None,
 ) -> None:
     """A team's two riders side by side on its start list row, one half of the row each.
 
@@ -484,9 +501,11 @@ def paint_start_riders(
     Bibs Only such a rider is named, never shown an empty plate. The
     halves start clear of the swatch's slanted edge for whatever the
     label may put first in them, so every row on the page keeps one
-    column.
+    column. ``surnames`` holds each rider's stored surname, parallel to
+    ``names``.
     """
     rh = row.height()
+    lasts = entry_surnames(names, surnames or [])
     lone_ph = min(rh * BIBS_ONLY_PLATE_SHARE, BIBS_ONLY_PLATE_MOST * u)
     ph = min(rh * PLATE_SHARE, PLATE_MOST * u)
     pw = t.plate_width(ph)
@@ -514,4 +533,6 @@ def paint_start_riders(
                 t.plate(p, QRectF(x, row.center().y() - ph / 2, pw, ph), bib)
             x += pw + PLATE_GAP * u
             room -= pw + PLATE_GAP * u
-        paint_stacked(p, QRectF(x, row.top(), room, row.height()), name, first_px, last_px, floor)
+        paint_stacked(
+            p, QRectF(x, row.top(), room, row.height()), name, first_px, last_px, floor, lasts[k]
+        )

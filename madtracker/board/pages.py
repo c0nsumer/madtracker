@@ -887,7 +887,7 @@ class PreRacePage(Page):
                 dpr=self.devicePixelRatioF(),
             )
             team_rows.paint_start_riders(
-                p, row, e.bibs, e.names, first_px, last_px, u, self.rider_label
+                p, row, e.bibs, e.names, first_px, last_px, u, self.rider_label, e.surnames
             )
         if pages > 1:
             page_dots(p, area, pages, page, u)
@@ -1742,10 +1742,15 @@ class StandingsPage(Page):
         self._settle(now)
         if self.data is None or getattr(self.data, "header", None) != getattr(data, "header", None):
             self.page = 0
-        if prev is None or self.data is None or self.data.header.race_id != data.header.race_id:
+        fresh = prev is None or self.data is None or self.data.header.race_id != data.header.race_id
+        if fresh:
             self.stop_motion()
             self._rotation_from = now
+        else:
+            before = (self.since(), self.per_page(), self.page_count())
         super().set_data(data, prev)
+        if not fresh and self.rotates():
+            self._rebase(now, *before)
         if self.clock is None:
             self.stop_motion()
             return
@@ -1784,6 +1789,23 @@ class StandingsPage(Page):
         self._scenes.clear()
         self._held = None
         self._turn = None
+
+    def _rebase(self, now: float, since: float, rows: int, pages: int) -> None:
+        """Keep the rotation's view, its point in that view, and its page across new paging.
+
+        A team leaving the running table or coming back changes the rows
+        on a page, and with them the cycle the rotation is read against;
+        without this the table would cut to another view or page with no
+        change playing (``rotation.rebased``).
+        """
+        new_rows, new_pages = self.per_page(), self.page_count()
+        if (new_rows, new_pages) == (rows, pages):
+            return
+        at = rotation.rebased(since, rows, pages, new_rows, new_pages)
+        if self._held is not None:
+            self._held = at
+        else:
+            self._rotation_from = now - at
 
     def _turn_from_start_list(self, data: Standings, prev: PreRace, now: float) -> None:
         """Start the turn from the start list in view to this table, before its first score.
@@ -2726,6 +2748,7 @@ class StandingsPage(Page):
         an empty plate, as on the start list.
         """
         u = self.u
+        surnames = team_rows.entry_surnames(e.names, e.surnames)
         for k, name in enumerate(e.names[:2]):
             x = lay.names_x + k * lay.half
             room = max(0.0, lay.half - team_rows.RIDER_GAP * u)
@@ -2734,7 +2757,7 @@ class StandingsPage(Page):
                 ph = lay.plate_h
                 t.plate(p, QRectF(x, band.center().y() - ph / 2, t.plate_width(ph), ph), bib)
                 continue
-            last = team_rows.split_name(name)[1]
+            last = team_rows.split_name(name, surnames[k])[1]
             rect = QRectF(x, band.y(), room, band.height())
             t.text(p, rect, t.elide(last, room, lay.surname_f), lay.surname_f, t.TEXT)
 
@@ -2768,7 +2791,15 @@ class StandingsPage(Page):
         places = [ordinal(r.rank) if ordinals else str(r.rank) for r in whole]
         decided = [ordinal(r.rank) for r in whole]
         totals = [total_text(r.total) for r in whole if not r.status]
-        lasts = [team_rows.split_name(n)[1] for r in whole for n in r.entry.names[:2]]
+        lasts = [
+            team_rows.split_name(n, s)[1]
+            for r in whole
+            for n, s in zip(
+                r.entry.names[:2],
+                team_rows.entry_surnames(r.entry.names, r.entry.surnames),
+                strict=False,
+            )
+        ]
         size = min(rh * TEAM_SURNAME_SHARE, team_rows.START_SURNAME_MOST * u)
         fig_gap = FIGURE_GAP * u
         total_r = area.right() - TEAM_FIGURE_PAD * u

@@ -130,3 +130,34 @@ def resumed(held: float, rows: int) -> float:
     if s < back:
         return base + back
     return held
+
+
+def rebased(since: float, rows: int, pages: int, new_rows: int, new_pages: int) -> float:
+    """Where a rotation ``since`` ms in stands once its pages hold ``new_rows`` rows over ``new_pages``.
+
+    A team leaving or returning changes how long a change between views
+    takes, and so the cycle; ``look`` and ``page_at`` read the time
+    against the cycle, so the same time on the new cycle would show
+    another view, or another page. The rebased time keeps the view in
+    sight and how far through it the table stands: a hold keeps its time
+    held, and a change partway keeps each row's look, so the rows still
+    on the page do not move. A change that the new rows have already
+    finished stands at its end. The page in view holds, or the last
+    page shows when that page is gone.
+    """
+    since = max(0.0, since)
+    cycle, new_cycle = cycle_ms(rows), cycle_ms(new_rows)
+    change, new_change = change_ms(rows), change_ms(new_rows)
+    page = min(page_at(since, rows, pages), max(1, new_pages) - 1)
+    s = since % cycle
+    if s < NAMES_MS:
+        at = s
+    elif s < NAMES_MS + change:
+        # Row k's look is its time into the change less k staggers.
+        at = NAMES_MS + min(s - NAMES_MS, new_change)
+    elif s < NAMES_MS + change + COLOR_MS:
+        at = s - change + new_change
+    else:
+        # The change back reads the time still to run, so that is what holds.
+        at = new_cycle - min(cycle - s, new_change)
+    return page * new_cycle + at

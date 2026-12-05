@@ -52,13 +52,17 @@ class Entry:
 
     Teams carry a team name and its color, drawn as one team block, so the
     audience can match the row to the jerseys; single riders leave both
-    empty.
+    empty. ``surnames`` holds each rider's stored last name, parallel to
+    ``names``, so a row that sets the surname apart splits each name
+    where its surname starts; a name without one is split after its
+    first word.
     """
 
     bibs: list[str]
     names: list[str]
     team: str | None = None
     color: str | None = None
+    surnames: list[str] = field(default_factory=list)
 
 
 @dataclass

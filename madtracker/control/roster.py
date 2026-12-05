@@ -63,6 +63,9 @@ class Entrant:
     team: str | None = None
     color: str | None = None
     color_hex: str | None = None
+    # Each rider's stored last name, parallel to ``names``, so the board
+    # splits a name where its surname starts.
+    surnames: tuple[str, ...] = ()
 
     @property
     def is_team(self) -> bool:
@@ -172,11 +175,11 @@ def individual_entrants(rows: Iterable[tuple[int, int | None, str]]) -> list[Ent
 
 def team_entrants(
     teams: Iterable[tuple[int, str, str, str | None, Iterable[int]]],
-    riders: Mapping[int, tuple[int | None, str]],
+    riders: Mapping[int, tuple[int | None, str, str]],
 ) -> list[Entrant]:
     """Entrants from (team_id, name, color, color_hex, member rider_ids) rows.
 
-    ``riders`` maps rider_id to (bib, name) for the event. A team's label
+    ``riders`` maps rider_id to (bib, name, last name) for the event. A team's label
     is its name, falling back to its color, because venues name their
     madison teams by jersey color and the P3 editor may store either.
     """
@@ -187,8 +190,9 @@ def team_entrants(
         out.append(
             Entrant(
                 entrant_id=team_id,
-                bibs=tuple(b for b, _ in known if b is not None),
-                names=tuple(n for _, n in known),
+                bibs=tuple(b for b, _, _ in known if b is not None),
+                names=tuple(n for _, n, _ in known),
+                surnames=tuple(s for _, _, s in known),
                 team=name or color or f"Team {team_id}",
                 color=color or None,
                 color_hex=color_hex,

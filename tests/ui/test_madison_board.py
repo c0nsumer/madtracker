@@ -58,6 +58,134 @@ def test_split_name_takes_the_first_word_and_keeps_the_rest_together(qapp):
     assert team_rows.split_name("  Cher ") == ("", "Cher")
 
 
+def test_split_name_splits_where_the_stored_surname_starts(qapp):
+    from madtracker.board import team_rows
+
+    split = team_rows.split_name
+    assert split("Mary Ann Kowalski", "Kowalski") == ("Mary Ann", "Kowalski")
+    assert split("Jan van der Berg", "van der Berg") == ("Jan", "van der Berg")
+    # One name set, first or last, is the surname.
+    assert split("Cher", "Cher") == ("", "Cher")
+    assert split("Mary Ann", "") == ("", "Mary Ann")
+    # Sent without its surname, a name splits after its first word.
+    assert split("Mary Ann Kowalski") == ("Mary", "Ann Kowalski")
+
+
+# A field whose riders' names do not split after their first word.
+ODD_NAMES = [
+    ("Mary Ann Kowalski", "Kowalski"),
+    ("Jan van der Berg", "van der Berg"),
+    ("Cher", "Cher"),
+    ("Rosa Lind Quist", ""),
+]
+
+
+def odd_team(entry: P.Entry) -> P.Entry:
+    return replace(
+        entry,
+        names=[ODD_NAMES[0][0], ODD_NAMES[1][0]],
+        surnames=[ODD_NAMES[0][1], ODD_NAMES[1][1]],
+    )
+
+
+def second_odd_team(entry: P.Entry) -> P.Entry:
+    return replace(
+        entry,
+        names=[ODD_NAMES[2][0], ODD_NAMES[3][0]],
+        surnames=[ODD_NAMES[2][1], ODD_NAMES[3][1]],
+    )
+
+
+def test_the_start_list_splits_each_name_at_its_stored_surname(qtbot, drawn):
+    data = start_list(5)
+    data.roster[3] = odd_team(data.roster[3])
+    data.roster[4] = second_odd_team(data.roster[4])
+    render(qtbot, "pre_race", data)
+    s = strings(drawn)
+    assert {"Mary Ann", "Kowalski", "Jan", "van der Berg", "Cher", "Rosa Lind Quist"} <= set(s)
+    assert not {"Mary", "Ann Kowalski", "Rosa", "Lind Quist"} & set(s)
+    # Each surname at the surname's size, each first name at the first name's.
+    assert sizes(drawn, ["Kowalski", "van der Berg", "Cher", "Rosa Lind Quist"]) == sizes(
+        drawn, ["Delgado"]
+    )
+    assert sizes(drawn, ["Mary Ann", "Jan"]) == sizes(drawn, ["Marcus"])
+
+
+def test_the_table_draws_and_measures_each_stored_surname(qtbot, drawn, monkeypatch):
+    from madtracker.board import theme as t
+
+    measured: list[str] = []
+    width = t.text_width
+
+    def record(s, f):
+        measured.append(s)
+        return width(s, f)
+
+    monkeypatch.setattr(t, "text_width", record)
+    data = standings(5)
+    data.rows[0].entry = odd_team(data.rows[0].entry)
+    data.rows[1].entry = second_odd_team(data.rows[1].entry)
+    render(qtbot, "madison", data)
+    s = set(strings(drawn))
+    assert {"Kowalski", "van der Berg", "Cher", "Rosa Lind Quist"} <= s
+    assert not {"Ann Kowalski", "Lind Quist"} & s
+    assert {"Kowalski", "van der Berg", "Rosa Lind Quist"} <= set(measured)
+    assert not {"Ann Kowalski", "Lind Quist"} & set(measured)
+
+
+def test_the_feed_carries_each_riders_stored_surname_to_the_board(qtbot, drawn, tmp_path):
+    """End to end: riders made in the store, a Madison built from them,
+    and the board painting the feed's start list and table."""
+    from madtracker.control import board_feed as bf
+    from madtracker.control.race import LiveRace
+    from madtracker.scoring import rules as R
+    from madtracker.store.store import Store
+
+    store = Store.open(tmp_path / "names.sqlite")
+    try:
+        event = store.add_event("Test Race Night", "2026-10-10")
+        riders = [
+            ("Mary Ann", "Kowalski"),
+            ("Jan", "van der Berg"),
+            ("Cher", ""),
+            ("Priya", "Okafor"),
+        ]
+        ids = []
+        for bib, (first, last) in enumerate(riders, start=1):
+            rider = store.add_rider(first, last)
+            store.add_entry(event.event_id, rider.rider_id, bib)
+            ids.append(rider.rider_id)
+        rules = R.SprintPointsRules(sprint_count=4, scored_unit="team")
+        race = store.add_race(event.event_id, "Madison", "madison", rules=rules.to_dict())
+        for rid in ids:
+            store.add_race_entry(race.race_id, rid)
+        for color, members in (("White", ids[:2]), ("Blue", ids[2:])):
+            team_ = store.add_team(race.race_id, color, color=color)
+            for rid in members:
+                store.add_team_member(team_.team_id, rid)
+        s = LiveRace(store, race.race_id)
+
+        layout, payload = bf.board_for(s.view())
+        assert layout == "pre_race"
+        render(qtbot, layout, payload)
+        shown = set(strings(drawn))
+        assert {"Mary Ann", "Kowalski", "Jan", "van der Berg", "Cher", "Okafor"} <= shown
+        assert not {"Mary", "Ann Kowalski"} & shown
+
+        teams = {s.name(t): t for t in s.roster.ids}
+        assert s.click(teams["White"]).ok and s.click(teams["Blue"]).ok
+        assert s.record_sprint().ok
+        layout, payload = bf.board_for(s.view())
+        assert layout == "madison"
+        drawn.clear()
+        render(qtbot, layout, payload)
+        shown = set(strings(drawn))
+        assert {"Kowalski", "van der Berg", "Cher", "Okafor"} <= shown
+        assert "Ann Kowalski" not in shown
+    finally:
+        store.close()
+
+
 def test_a_team_start_list_names_riders_first_and_no_team_or_count(qtbot, drawn):
     """The riders' names lead; the color identifies. No "5 TEAMS", no
     team word, and no team name of its own."""
@@ -153,20 +281,23 @@ def test_each_teams_riders_stand_inside_its_own_row(qtbot, drawn, monkeypatch, t
     assert all(any(row.contains(pl) for row in rows) for pl in plates)
 
 
-def test_the_first_name_is_quieter_than_the_surname(qtbot, drawn, monkeypatch):
-    from madtracker.board import team_rows
+def test_the_first_name_is_in_the_surnames_full_ink(qtbot, drawn, monkeypatch):
+    """A dimmer first name falls under 3:1 on a pale team's fade, so the
+    surname's size and weight alone set it apart."""
     from madtracker.board import theme as t
 
     pens: dict[str, int] = {}
     text = t.text
 
     def record(p, rect, s, f, color, *args, **kwargs):
-        pens[s] = color.alpha()
+        pens[s] = QColor(color).rgba()
         return text(p, rect, s, f, color, *args, **kwargs)
 
     monkeypatch.setattr(t, "text", record)
-    render(qtbot, "pre_race", start_list(5))
-    assert pens["Marcus"] == team_rows.FIRST_NAME_ALPHA < pens["Delgado"] == 255
+    render(qtbot, "pre_race", start_list(8))
+    assert pens["Marcus"] == pens["Delgado"] == QColor(t.TEXT).rgba()
+    assert pens["Marcus"] >> 24 == 255
+    assert sizes(drawn, ["Marcus"]) != sizes(drawn, ["Delgado"])
 
 
 def test_a_long_surname_shrinks_to_the_floor_then_is_cut(qtbot, drawn):
@@ -1161,6 +1292,102 @@ def test_twelve_teams_turn_a_page_after_each_names_and_color_cycle(qtbot, drawn)
     assert shown() == names[12:]
     clock.advance(rotation.cycle_ms(6))
     assert shown() == names[:12]
+
+
+def without_last(data: P.Standings) -> P.Standings:
+    """The table with its last team gone, as Did Not Finish or Disqualify leaves it."""
+    return replace(data, rows=data.rows[:-1])
+
+
+def where(page) -> tuple[int, list]:
+    """The page in view and each of its rows' looks."""
+    from madtracker.board import rotation
+
+    rows = page.per_page()
+    return page.shown_page(), [rotation.look(page.since(), i, rows) for i in range(rows)]
+
+
+# Points in a cycle: the names hold, partway through the change to color,
+# the color hold, and partway through the change back.
+CYCLE_POINTS = [9000, 10400, 12000, 15600]
+
+
+@pytest.mark.parametrize("at", CYCLE_POINTS)
+@pytest.mark.parametrize("cycles", [0, 10, 40])
+@pytest.mark.parametrize("leaving", [True, False])
+def test_a_team_leaving_or_returning_keeps_the_view_in_sight(qtbot, drawn, at, cycles, leaving):
+    """The rows still on the table hold the look they had: no cut between
+    the names and color views, and a change partway goes on from where
+    it stood."""
+    from madtracker.board import rotation
+
+    whole = standings(5)
+    first, then = (whole, without_last(whole)) if leaving else (without_last(whole), whole)
+    w = render(qtbot, "madison", first)
+    page = w.pages["madison"]
+    clocked(w, cycles * rotation.cycle_ms(len(first.rows)) + at)
+    _page, before = where(page)
+    w.set_layout("madison", then)
+    _page, after = where(page)
+    assert after[:4] == before[:4]
+
+
+@pytest.mark.parametrize("at", CYCLE_POINTS)
+@pytest.mark.parametrize("cycles", [1, 11, 41])
+@pytest.mark.parametrize("leaving", [True, False])
+def test_a_long_table_keeps_its_page_when_a_team_leaves_or_returns(
+    qtbot, drawn, at, cycles, leaving
+):
+    """Eleven teams show six and five; ten show five and five. The page in
+    view and its view hold as the rows per page change."""
+    from madtracker.board import rotation
+
+    whole = standings(11)
+    first, then = (whole, without_last(whole)) if leaving else (without_last(whole), whole)
+    w = render(qtbot, "madison", first)
+    page = w.pages["madison"]
+    clocked(w, cycles * rotation.cycle_ms(page.per_page()) + at)
+    shown, before = where(page)
+    assert shown == cycles % 2
+    w.set_layout("madison", then)
+    assert page.per_page() != len(before)
+    shown_after, after = where(page)
+    assert shown_after == shown
+    assert after[:5] == before[:5]
+
+
+def test_a_table_that_fits_one_page_again_shows_it(qtbot, drawn):
+    from madtracker.board import rotation
+
+    data = standings(9)
+    w = render(qtbot, "madison", data)
+    page = w.pages["madison"]
+    clocked(w, rotation.cycle_ms(page.per_page()) + 9000)
+    assert page.shown_page() == 1
+    w.set_layout("madison", without_last(data))
+    assert page.page_count() == 1 and page.shown_page() == 0
+    assert where(page)[1][0] == rotation.NAMES
+
+
+def test_the_tv_and_the_preview_agree_after_a_team_leaves(qtbot, drawn):
+    """Both boards get the same calls, each painting at its own time."""
+    from madtracker.board import rotation
+    from madtracker.board.motion import ManualClock
+
+    data = standings(11)
+    clock = ManualClock(0.0)
+    boards = [render(qtbot, "madison", data), render(qtbot, "madison", data, size=(1024, 768))]
+    for w in boards:
+        w.set_clock(clock)
+    clock.advance(7 * rotation.cycle_ms(6) + 10500)
+    boards[0].grab()
+    for w in boards:
+        w.set_layout("madison", without_last(data))
+    clock.advance(2500)
+    boards[1].grab()
+    looks = [where(w.pages["madison"]) for w in boards]
+    assert looks[0] == looks[1]
+    assert looks[0][0] == 1
 
 
 def test_a_headless_table_never_rotates(qtbot, drawn):

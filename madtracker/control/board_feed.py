@@ -48,6 +48,7 @@ def entry(e: Entrant) -> P.Entry:
         names=list(e.names),
         team=e.team,
         color=color if e.is_team else None,
+        surnames=list(e.surnames),
     )
 
 
