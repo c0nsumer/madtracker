@@ -72,6 +72,12 @@ _NOT_DRAWN = ("defs", "clipPath", "mask", "symbol", "pattern", "marker", "style"
 MAX_ASPECT = 8
 # The backstop on a cell's side in pixels.
 MAX_CELL_PX = 8192
+# A shape whose ink covers this share of its own box or more fills its
+# frame, as a logo's background rectangle does, and tiles as a grid of
+# blocks. A round dot covers about 0.79 of its box, a pill twice as wide
+# as it is tall about 0.89, and a rectangle with rounded corners 0.95 and
+# more, so the line falls between the round shapes and the boxes.
+FULL_BOX = 0.9
 
 
 def _declared(el, name: str) -> str | None:
@@ -153,12 +159,8 @@ def _measure(svg: bytes) -> tuple[QSvgRenderer, QRectF] | None:
     return renderer, ink
 
 
-def _ink_bounds(renderer: QSvgRenderer) -> QRectF | None:
-    """The rectangle, in the document's units, that the drawing covers.
-
-    QSvgRenderer.boundsOnElement ignores the transforms of the element's
-    parent groups, so the shape is measured from a render instead.
-    """
+def _render_alpha(renderer: QSvgRenderer) -> tuple[bytes, int, int, float] | None:
+    """The document's alpha channel at 1024 pixels on its long side, its size, and scale."""
     view = renderer.viewBoxF()
     if view.width() <= 0 or view.height() <= 0:
         return None
@@ -169,18 +171,60 @@ def _ink_bounds(renderer: QSvgRenderer) -> QRectF | None:
     p = QPainter(image)
     renderer.render(p, QRectF(0, 0, w, h))
     p.end()
-    alpha = bytes(image.constBits())[3::4]
+    return bytes(image.constBits())[3::4], w, h, scale
+
+
+def _ink_box(alpha: bytes, w: int, h: int) -> tuple[int, int, int, int] | None:
+    """The pixel box the ink covers: left, top, right, and bottom, exclusive."""
     rows = [y for y in range(h) if any(alpha[y * w : (y + 1) * w])]
     if not rows:
         return None
     cols = [x for x in range(w) if any(alpha[x::w])]
-    left, right, top, bottom = cols[0], cols[-1] + 1, rows[0], rows[-1] + 1
+    return cols[0], rows[0], cols[-1] + 1, rows[-1] + 1
+
+
+def _ink_bounds(renderer: QSvgRenderer) -> QRectF | None:
+    """The rectangle, in the document's units, that the drawing covers.
+
+    QSvgRenderer.boundsOnElement ignores the transforms of the element's
+    parent groups, so the shape is measured from a render instead.
+    """
+    rendered = _render_alpha(renderer)
+    if rendered is None:
+        return None
+    alpha, w, h, scale = rendered
+    box = _ink_box(alpha, w, h)
+    if box is None:
+        return None
+    left, top, right, bottom = box
+    view = renderer.viewBoxF()
     return QRectF(
         view.x() + left / scale,
         view.y() + top / scale,
         (right - left) / scale,
         (bottom - top) / scale,
     )
+
+
+def fills_its_box(svg: bytes) -> bool:
+    """True when the shape's ink covers FULL_BOX or more of its own box.
+
+    Any ink counts, however faint, because the tile keeps a faint fill's
+    alpha and still draws the box. A document that does not render is
+    not judged here; first_shape_svg refuses it.
+    """
+    renderer = QSvgRenderer(QByteArray(svg))
+    rendered = _render_alpha(renderer) if renderer.isValid() else None
+    if rendered is None:
+        return False
+    alpha, w, h, _ = rendered
+    box = _ink_box(alpha, w, h)
+    if box is None:
+        return False
+    left, top, right, bottom = box
+    width = right - left
+    inked = sum(width - alpha[y * w + left : y * w + right].count(0) for y in range(top, bottom))
+    return inked >= FULL_BOX * width * (bottom - top)
 
 
 @functools.cache

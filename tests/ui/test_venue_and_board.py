@@ -713,6 +713,85 @@ def test_a_refused_file_keeps_the_venue_shape_already_chosen(store, qtbot, tmp_p
     assert venue.texture_name(store) == "kite.svg" and venue.texture_setting(store) == kept
 
 
+FILLS_FRAME = (
+    "That file's first shape fills its whole frame. Choose an SVG file with no background."
+)
+
+
+def test_a_shape_that_fills_its_frame_is_refused_and_the_choice_kept(store, qtbot, tmp_path):
+    """A logo with a background rectangle tiles as blocks, so it is refused on the red line."""
+    d = _settings(store, tmp_path, qtbot)
+    d.texture_combo.setCurrentIndex(d.texture_combo.findData("dots"))
+    boxed = tmp_path / "boxed.svg"
+    boxed.write_bytes(
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">'
+        b'<rect width="400" height="200" rx="30" fill="#123"/>'
+        b'<path d="M40 40 H120 V160 H40 Z" fill="#fff"/></svg>'
+    )
+    assert not d.choose_texture(boxed)
+    assert d.error.text() == FILLS_FRAME
+    assert d.texture_combo.currentData() == "dots" and d.pending_pattern == "dots"
+    assert d.texture_data is None and "boxed.svg" not in _items(d)
+    good = tmp_path / "kite.svg"
+    good.write_bytes(CHEVRON)
+    assert d.choose_texture(good) and d.error.text() == ""
+    assert not d.choose_texture(boxed)
+    assert d.texture_combo.currentText() == "kite.svg" and d.texture_file == "kite.svg"
+
+
+def _swatch(d):
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.processEvents()
+    return d.texture_preview.grab().toImage()
+
+
+def test_the_texture_preview_draws_the_pending_pattern_beside_the_dropdown(store, qtbot, tmp_path):
+    from PySide6.QtCore import Qt
+
+    d = _settings(store, tmp_path, qtbot)
+    d.show()
+    preview = d.texture_preview
+    # A picture, not a control, and the row grows by nothing.
+    assert preview.focusPolicy() == Qt.FocusPolicy.NoFocus
+    assert preview.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    assert preview.height() == d.texture_combo.height()
+    assert preview.geometry().top() == d.texture_combo.geometry().top()
+    assert preview.geometry().left() > d.texture_combo.geometry().right()
+    assert preview.shown is not None and preview.shown.builtin
+    seen = {}
+    for key in ("slant", "chevrons", "dots", "none"):
+        d.texture_combo.setCurrentIndex(d.texture_combo.findData(key))
+        seen[key] = _swatch(d)
+    assert preview.shown is None
+    # Every pattern draws its own picture, and None draws the bare row.
+    assert len({img.bits().tobytes() for img in seen.values()}) == 4
+    good = tmp_path / "kite.svg"
+    good.write_bytes(CHEVRON)
+    assert d.choose_texture(good)
+    assert preview.shown is not None and not preview.shown.builtin
+    # The row is in the accent the board will use.
+    before = preview.color
+    d.set_accent(venue.ACCENTS[3][1])
+    assert preview.color != before
+    # Nothing is stored by looking.
+    assert store.get_setting(venue.TEXTURE_PATTERN_KEY) is None
+
+
+def test_the_texture_preview_keeps_its_pattern_while_add_from_file_is_open(
+    store, qtbot, tmp_path, monkeypatch
+):
+    from PySide6.QtWidgets import QFileDialog
+
+    d = _settings(store, tmp_path, qtbot)
+    d.texture_combo.setCurrentIndex(d.texture_combo.findData("chevrons"))
+    shown = d.texture_preview.shown
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: ("", ""))
+    d.texture_combo.setCurrentIndex(d.texture_combo.count() - 1)
+    qtbot.waitUntil(lambda: d.texture_combo.currentData() == "chevrons")
+    assert d.texture_preview.shown is shown
+
+
 def test_none_draws_nothing(store, qtbot, tmp_path, board):
     venue.save(store, name="R", backup="", texture_pattern="slant")
     d = _settings(store, tmp_path, qtbot)

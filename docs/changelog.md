@@ -26,6 +26,8 @@ entry names the version shown in About.
 - The scoreboard shows a score change as it happens: each sprint, lap, and penalty plays as a chip on the rider's or team's total, in sprint order, and then the rows move to their new places. The separate sprint card is gone.
 - The Madison scoreboard names each team's riders, and turns to the team's color and name for a few seconds at a time.
 - Settings has **Scoreboard texture**: Slant Strokes, Chevrons, Dots, None, or the venue's own shape from an SVG file.
+- Settings shows a small preview of the scoreboard texture beside its dropdown: a piece of a scoreboard row with the chosen pattern, in the accent color.
+- Settings refuses a texture file whose first shape fills its whole frame, such as a logo with a background rectangle, which would tile as a grid of blocks.
 
 ## 1.1.5 (2026-Oct-30)
 

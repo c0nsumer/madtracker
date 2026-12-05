@@ -346,3 +346,45 @@ def test_dots_are_a_fine_grain_beside_the_slant_strokes(qapp):
     assert dot.height() < stroke.height() / 3
     venue = texture.make_texture("venue", texture.first_shape_svg(CHEVRON))
     assert abs(venue.cell(1.0, 1.0).height() - 2 * texture.PITCH_Y * texture.TILE_H) <= 1
+
+
+# Invented shapes, each its file's first filled shape.
+_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="{}">{}</svg>'
+ORDINARY = {
+    "star": _SVG.format(
+        "0 0 100 100",
+        '<path d="M50 2 L61 38 L98 38 L68 60 L79 96 L50 74 L21 96 L32 60 L2 38 L39 38 Z"/>',
+    ),
+    "ring": _SVG.format(
+        "0 0 100 100",
+        '<path fill-rule="evenodd" d="M50 5 A45 45 0 1 0 50.01 5 Z M50 25 A25 25 0 1 1 49.99 25 Z"/>',
+    ),
+    "leaf": _SVG.format("0 0 60 100", '<path d="M30 0 C60 30 60 70 30 100 C0 70 0 30 30 0 Z"/>'),
+    "bolt": _SVG.format("0 0 60 100", '<path d="M38 0 L8 56 L30 56 L18 100 L54 38 L32 38 Z"/>'),
+    "round": _SVG.format("0 0 100 100", '<circle cx="50" cy="50" r="50"/>'),
+}
+FULL_FRAME = {
+    "rectangle": _SVG.format("0 0 100 100", '<rect width="100" height="100"/>'),
+    "rounded": _SVG.format("0 0 200 120", '<rect width="200" height="120" rx="24"/>'),
+    "background": _SVG.format(
+        "0 0 400 200",
+        '<rect width="400" height="200" fill="#123"/><path d="M40 40 H120 V160 H40 Z" fill="#fff"/>',
+    ),
+    "faint": _SVG.format("0 0 100 60", '<rect width="100" height="60" fill-opacity="0.2"/>'),
+}
+
+
+def test_every_bundled_pattern_and_an_ordinary_shape_is_a_shape_to_tile(qapp):
+    for key in ("slant", "chevrons", "dots"):
+        svg = texture.pattern_svg(key)
+        assert svg is not None and not texture.fills_its_box(svg), key
+    for name, raw in ORDINARY.items():
+        svg = texture.first_shape_svg(raw.encode())
+        assert svg is not None and not texture.fills_its_box(svg), name
+
+
+def test_a_shape_that_fills_its_frame_is_not_a_shape_to_tile(qapp):
+    """A background rectangle, square or rounded, faint or not, tiles as a grid of blocks."""
+    for name, raw in FULL_FRAME.items():
+        svg = texture.first_shape_svg(raw.encode())
+        assert svg is not None and texture.fills_its_box(svg), name

@@ -2145,6 +2145,44 @@ def test_settings_texture_dropdown_offers_a_stored_shape_and_nothing_else(app):
     d.close()
 
 
+def test_settings_texture_row_is_the_dropdown_and_its_preview(app, tmp_path):
+    """Section 11: the dropdown, then a piece of a board row in the pending pattern.
+
+    The preview takes no focus and no clicks, and a shape that fills its
+    frame is refused on the red line with the choice kept.
+    """
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QFormLayout
+
+    from madtracker.ui.settings import TEXTURE_FILLS_FRAME, SettingsDialog
+
+    d = SettingsDialog(app.store, app.data_dir, app.main)
+    d.show()
+    form = d.findChild(QFormLayout)
+    row, _ = form.getWidgetPosition(d.texture_label)
+    field = form.itemAt(row, QFormLayout.ItemRole.FieldRole).layout()
+    assert [field.itemAt(i).widget() for i in range(field.count())] == [
+        d.texture_combo,
+        d.texture_preview,
+    ]
+    preview = d.texture_preview
+    assert preview.focusPolicy() == Qt.FocusPolicy.NoFocus
+    assert preview.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    d.texture_combo.setCurrentIndex(d.texture_combo.findData("none"))
+    assert preview.shown is None
+    d.texture_combo.setCurrentIndex(d.texture_combo.findData("dots"))
+    assert preview.shown is not None
+    boxed = tmp_path / "boxed.svg"
+    boxed.write_bytes(
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        b'<rect width="10" height="10" fill="#000"/></svg>'
+    )
+    assert not d.choose_texture(boxed)
+    assert d.error.text() == TEXTURE_FILLS_FRAME
+    assert d.texture_combo.currentData() == "dots"
+    d.close()
+
+
 def test_rulesets_dialog_buttons_in_order_and_close_last(app):
     """Section 11: USAC 2025 and the venue's copies, one column of actions."""
     from madtracker.ui.about import NOT_USAC
