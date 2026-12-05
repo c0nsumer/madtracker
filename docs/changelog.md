@@ -30,6 +30,10 @@ entry names the version shown in About.
 - Settings refuses a texture file whose first shape fills its whole frame, such as a logo with a background rectangle, which would tile as a grid of blocks.
 - On the scoreboard's result, the rows below the podium have no color bar, so long names there are cut less often.
 - On the scoreboard, only the leader, the podium, and the rider just put out have a color bar. The start list, the other rows of the table, and the riders still in an Elimination have none, so long names there have more room.
+- Each Madison row on the scoreboard opens with a solid block of the team's color with the team's name on it (or its color word, such as "Red"), on the start list and the table. A dark color such as Black or Brown has a light outline.
+- The Madison table shows each rider's bib plate before the surname with **Bibs and Names**, as the start list does. When two riders in the race share a surname, each shows a first initial ("A. Lee"). A thin line separates a team's two riders, and with few teams the two riders stand one above the other.
+- The Madison table's totals are larger with few teams (at 1080p, 190 px for one to three teams), and a long surname shrinks alone instead of making the totals and the other names smaller.
+- The Madison table stays on the riders' names instead of turning to the team's color and name every few seconds. With more than eight teams it turns its pages every 6 seconds, and a Provisional or Final table holds still.
 
 ## 1.1.5 (2026-Oct-30)
 

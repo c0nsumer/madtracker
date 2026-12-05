@@ -863,10 +863,12 @@ def test_a_team_tables_figures_stand_in_their_columns(qtbot, drawn):
 def test_team_rows_share_the_page_and_their_type_grows_with_them(qtbot, drawn, monkeypatch, teams):
     """A small field reads from the track as large as the page allows: the
     rows share its height whatever the count, a lone team half of it, and
-    the place and total are shares of the row, giving way to the surnames
-    no further than TEAM_FIGURE_LEAST; the surnames are a share of the row
-    too, up to the start list's largest."""
+    the total is a share of the row, or less where its column would pass
+    TEAM_TOTAL_SHARE of the page, whatever the riders are called; the place
+    is in proportion to it. The surnames are a share of the row too, up
+    to the start list's largest."""
     from madtracker.board import pages, team_rows
+    from madtracker.board import theme as t
 
     rows: list[QRectF] = []
     band = team_rows.paint_band
@@ -889,15 +891,30 @@ def test_team_rows_share_the_page_and_their_type_grows_with_them(qtbot, drawn, m
     assert rh * max(teams, pages.TEAM_FILL_LEAST) + (teams - 1) * gap == pytest.approx(room, abs=1)
     [big] = {px for s, _r, px, _c in drawn if s == "0"}
     share = rh * pages.TEAM_FIGURE_SHARE
-    assert min(share, pages.TEAM_FIGURE_LEAST * u) - 1 <= big <= round(share)
+    col = page.margin_rect().width() * pages.TEAM_TOTAL_SHARE
+
+    def sample(px: int) -> float:
+        f = t.font(px, t.HEAVY, tabular=True)
+        return max(t.text_width(s, f) for s in pages.TOTAL_SAMPLES)
+
+    assert big <= round(share) and sample(big) <= col
+    assert big >= round(share) - 1 or sample(big + 1) > col
     ranks = {str(r.rank) for r in data.rows}
-    [place] = {px for s, _r, px, _c in drawn if s in ranks}
-    assert place == pytest.approx(big * pages.TEAM_PLACE_SCALE, abs=1)
+    plate = t.PLATE_TEXT.name()
+    [place] = {px for s, _r, px, c in drawn if s in ranks and c != plate}
+    assert place <= big * pages.TEAM_PLACE_SCALE + 1
     # The surnames share one size, no larger than their share of the row
-    # or the start list's largest.
-    lasts = {_last(n) for r in data.rows for n in r.entry.names}
-    [surname] = {px for s, _r, px, _c in drawn if s in lasts}
-    most = min(rh * pages.TEAM_SURNAME_SHARE, team_rows.START_SURNAME_MOST * u)
+    # (two lines' share when a row stacks its riders) or the start list's
+    # largest.
+    # The usual surnames, a riders' initial before those two riders share;
+    # a long one shrinks alone, no larger.
+    lasts = {_last(n) for n in SHORT}
+    [surname] = {px for s, _r, px, _c in drawn if s.split(". ")[-1] in lasts}
+    longs = {_last(n) for n in LONG}
+    assert all(px <= surname for s, _r, px, _c in drawn if s.split(". ")[-1] in longs)
+    most = team_rows.START_SURNAME_MOST * u
+    if not page._layout[1].stacked:
+        most = min(rh * pages.TEAM_SURNAME_SHARE, most)
     assert surname <= round(most)
     # LAPS keeps pace with the total, up to TEAM_LAPS_MOST, and stays under it.
     lap = next(px for s, _r, px, _c in drawn if s == "+1L")
@@ -1137,7 +1154,8 @@ def test_last_result_long_teams_show_as_whole_blocks(qtbot, drawn, painted):
 
 def test_team_standings_keep_their_sizes_and_columns_when_the_page_turns(qtbot, drawn):
     """Nine teams turn pages of five and four; the surnames are measured over
-    every row, so their size and columns hold as the page turns."""
+    every row, so their size and columns hold as the page turns, and the
+    long surname on the second page shrinks alone."""
     data = madison(teams=9)
     # The longest surname on the second page only.
     data.rows[7].entry.names = ["Ada Featherstonehaugh-Rochester", "Bo Lin"]
@@ -1145,16 +1163,27 @@ def test_team_standings_keep_their_sizes_and_columns_when_the_page_turns(qtbot, 
     page = w.pages["madison"]
     assert page.page_count() == 2
     lasts = {_last(n) for r in data.rows for n in r.entry.names}
+    longs = {_last(n) for n in LONG}
+
+    long = "Featherstonehaugh-Rochester"
+
+    def shown(s: str) -> str:
+        # Two riders of one surname each take an initial.
+        return s.split(". ")[-1]
 
     def seen():
-        px = {px for s, _r, px, _c in drawn if s in lasts}
-        return px, sorted({round(r.x(), 2) for s, r, *_ in drawn if s in lasts})
+        px = {px for s, _r, px, _c in drawn if shown(s) in lasts - longs and s != long}
+        return px, sorted({round(r.x(), 2) for s, r, *_ in drawn if shown(s) in lasts})
 
     first = seen()
     drawn.clear()
     page.advance()
     w.grab()
-    assert seen() == first and len(first[0]) == 1 and len(first[1]) == 2
+    # One column of surnames when the rows stack their riders, else two.
+    columns = 1 if page._layout[1].stacked else 2
+    assert seen() == first and len(first[0]) == 1 and len(first[1]) == columns
+    [shrunk] = {px for s, _r, px, _c in drawn if s == long}
+    assert shrunk < min(first[0])
 
 
 @pytest.mark.parametrize("layout", ["madison", "finish"])
@@ -1173,21 +1202,31 @@ def test_a_long_hyphenated_pair_is_stacked_or_given_room_never_cut(qtbot, drawn,
             placings=[P.Placing(i + 1, e, laps=laps[i]) for i, e in enumerate(entries)],
         )
     render(qtbot, layout, data)
-    assert not _cut(painted)
     seen = strings(drawn)
     if layout == "madison":
-        # The team table names every rider by surname, whole; the team
-        # names wait for its color view.
+        # The team table names every rider by surname, whole, stacking a
+        # row's riders where side by side would cut them; each shares its
+        # surname with a rider of another team, so it takes an initial.
+        # A team name too long for its block at the floor is cut there.
+        assert w_stacked(qtbot, data)
+        assert not [s for s in _cut(painted) if "-" in s]
         for e in entries:
             for name in e.names:
-                assert _last(name) in seen, name
-        assert not set(LONG_TEAMS) & set(seen)
+                first, last = name.split(" ", 1)
+                assert f"{first[0]}. {last}" in seen, name
         return
+    assert not _cut(painted)
     # The podium shows its three pairs whole.
     for e in entries[:3]:
         for name in e.names:
             assert any(_last(name) in s for s in seen), name
     assert set(LONG_TEAMS[: len(entries)]) <= set(seen)
+
+
+def w_stacked(qtbot, data) -> bool:
+    """Whether the Madison table stacks its rows' riders for ``data``."""
+    w = render(qtbot, "madison", data)
+    return w.pages["madison"]._layout[1].stacked
 
 
 def decided_madison(teams: int, status: str = "Provisional") -> P.Standings:
@@ -1211,7 +1250,9 @@ def test_a_decided_team_table_words_its_places_as_ordinals_under_the_stamp(qtbot
 
     data = decided_madison(5)
     render(qtbot, "madison", data)
-    seen = strings(drawn)
+    # The bib plates' digits left out.
+    plate = theme.PLATE_TEXT.name()
+    seen = [s for s, _r, _px, c in drawn if not (c == plate and s.isdigit())]
     color = {s: c for s, _r, _px, c in drawn}
     assert color["1st"] == theme.ACCENT.name()
     assert all(color[s] == theme.TEXT.name() for s in ("2nd", "3rd", "4th", "5th"))
@@ -1223,7 +1264,7 @@ def test_a_decided_team_table_words_its_places_as_ordinals_under_the_stamp(qtbot
     for fig, ink in inks:
         assert color[fig] == ink.name(), fig
     # The riders' surnames still lead, and no lap chips: the laps column carries the laps.
-    assert {_last(n) for n in data.rows[0].entry.names} <= set(seen)
+    assert {_last(n) for n in data.rows[0].entry.names} <= {s.split(". ")[-1] for s in seen}
     assert not any("lap" in s for s in seen)
 
 

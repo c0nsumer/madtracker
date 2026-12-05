@@ -1,19 +1,20 @@
-"""A Madison team's row: its color as a swatch and a fade, its riders named side by side.
+"""A Madison team's row: its color as a solid block and a fade, its riders named side by side.
 
-The riders' names lead and the team's color only identifies (design
-section 10): a solid swatch at the row's left edge says which jerseys,
-and the fade carries the color under the first rider without putting
-type on a colored ground. The row's left end is square; the swatch's
-right edge, the fade's start, and the color view's moving edge lean at
-the board's slant (``theme.SLANT``), the score chip's angle, on the
-start list and the standings table alike. The venue's texture lies
+The team is findable at every moment (design section 10): a solid block
+of the team's color, about a fifth of the row, opens the row and holds
+the team's name in the ink its color needs, and the fade carries the
+color on under the first rider. The row's left end is square; the
+block's right edge, the fade's start, and the color view's moving edge
+lean at the board's slant (``theme.SLANT``), the score chip's angle, on
+the start list and the standings table alike. The venue's texture lies
 faint on the fade and tone on tone on the solid color, fixed to the
 row's top left (design section 10). A rider's row is the same row with a
-bar for the swatch where the bar means something (the leader, the
-podium, the rider just put out) and none elsewhere. Every size is in design units, multiplied by the
-page's ``u``.
+narrow bar for the block where the bar means something (the leader,
+the podium, the rider just put out) and none elsewhere. Every size is
+in design units, multiplied by the page's ``u``.
 """
 
+import itertools
 import math
 import weakref
 
@@ -21,11 +22,13 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
+    QFont,
     QFontMetricsF,
     QImage,
     QLinearGradient,
     QPainter,
     QPainterPath,
+    QPen,
     QPolygonF,
 )
 
@@ -34,9 +37,38 @@ from madtracker.board import theme as t
 
 LEFT = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 
-# The solid swatch of the team color at the row's left edge, this wide at
-# its foot; its slanted right edge widens it toward the row's top.
+# A rider row's bar at the row's left edge, this wide at its foot; its
+# slanted right edge widens it toward the row's top.
 SWATCH_W = 26
+# A team's block: the share of its row's width the solid color takes
+# where its slanted edge crosses the row's middle. A fifth reads as a
+# block of jersey color from the far side of the track; the riders' names
+# give way to it, never it to them.
+BLOCK_SHARE = 0.2
+# Under this contrast with the board's background a block takes a light
+# keyline, so Black and Brown read as blocks and not as a gap in the row:
+# WCAG's 3:1 for a shape that has to be seen.
+KEYLINE_CONTRAST = 3.0
+KEYLINE = QColor(255, 255, 255, 150)
+KEYLINE_W = 3
+# The team's name in its block: up to BLOCK_LINES lines, taking at most
+# this share of the row's height, so a long name keeps its size. Bold, a step
+# under the surnames' Black: the name labels the color, and the riders'
+# names stay the row's loudest type.
+BLOCK_NAME_HEIGHT = 0.8
+BLOCK_LINES = 3
+BLOCK_WEIGHT = t.BOLD
+# No line of a broken team name is shorter than this: "Team" over "3"
+# reads as two labels, not one name.
+BLOCK_LINE_LEAST = 3
+# The quiet rule between a row's two riders, so two surnames never read
+# as one name: its share of the row's height up to RIDER_RULE_MOST, so
+# its lean stays clear of the names either side in RIDER_GAP, its width,
+# and its ink.
+RIDER_RULE_SHARE = 0.5
+RIDER_RULE_MOST = 90
+RIDER_RULE_W = 4
+RIDER_RULE = QColor(255, 255, 255, 70)
 # The fade's opacity at the row's left edge and at FADE_MID_AT of its
 # width; by FADE_END_AT the row is bare, so the second rider sits on the
 # plain row and the color reads as the team's, not as a highlight.
@@ -60,8 +92,8 @@ SWEEP_EDGE = 60
 SWEEP_EDGE_ALPHA = 90
 # Air inside the row: after the swatch, and before the row's right end.
 ROW_PAD = 40
-# Between the first rider's half and the second's.
-RIDER_GAP = 40
+# Between the first rider's half and the second's, the rule in its middle.
+RIDER_GAP = 56
 # The least air between a slanted swatch and the top of the surnames'
 # capitals, where the swatch leans nearest them.
 SLANT_AIR = 20
@@ -115,6 +147,28 @@ def split_name(full: str, surname: str | None = None) -> tuple[str, str]:
 def entry_surnames(names: list[str], surnames: list[str]) -> list[str | None]:
     """Each name's stored surname, or None for a name sent without one."""
     return [surnames[k] if k < len(surnames) else None for k in range(len(names))]
+
+
+def shared_surnames(entries) -> frozenset[str]:
+    """The surnames, casefolded, that two or more riders of ``entries`` share."""
+    seen: dict[str, int] = {}
+    for e in entries:
+        for name, surname in zip(e.names[:2], entry_surnames(e.names, e.surnames), strict=False):
+            last = split_name(name, surname)[1].casefold()
+            if last:
+                seen[last] = seen.get(last, 0) + 1
+    return frozenset(s for s, n in seen.items() if n > 1)
+
+
+def row_surname(full: str, surname: str | None, shared: frozenset[str]) -> str:
+    """A rider's surname as a team row shows it: "A. Lee" when another rider in the field is a Lee.
+
+    A rider with one name has no initial to give, so it stands alone.
+    """
+    first, last = split_name(full, surname)
+    if first and last.casefold() in shared:
+        return f"{first[0]}. {last}"
+    return last
 
 
 def _tinted(color: QColor, alpha: float) -> QColor:
@@ -183,8 +237,13 @@ def band_shape(row: QRectF, u: float) -> QPainterPath:
     return shape
 
 
+def block_foot(row: QRectF, slant: float = t.SLANT) -> float:
+    """A team block's width at its foot: BLOCK_SHARE of ``row`` across its middle."""
+    return max(0.0, BLOCK_SHARE * row.width() - run(row, slant) / 2)
+
+
 def clearance(rh: float, rise: float, u: float) -> float:
-    """How far right past ROW_PAD a name or plate stands to keep clear of the swatch.
+    """How far right past ROW_PAD a name or plate stands to keep clear of the swatch or block.
 
     The swatch's right edge leans right as it rises, so on a tall row it
     crowds whatever starts ROW_PAD after its foot; ``rise`` is how far
@@ -225,27 +284,37 @@ def stack_rise(first_px: float, last_px: float) -> float:
     return (fmf.capHeight() + STACK_GAP * ff.pixelSize() + fml.capHeight()) / 2
 
 
-def swatch_edge(row: QRectF, u: float, slant: float) -> float:
+def swatch_edge(row: QRectF, u: float, slant: float, swatch: float | None = None) -> float:
     """Where the swatch's slanted right edge crosses the row's middle.
 
-    Its foot is SWATCH_W from the row's left edge, so the swatch is never
-    narrower than that.
+    Its foot is ``swatch`` from the row's left edge, SWATCH_W units when
+    None (a rider row's bar), so the swatch is never narrower than that.
     """
-    return row.left() + SWATCH_W * u + run(row, slant) / 2
+    foot = SWATCH_W * u if swatch is None else swatch
+    return row.left() + foot + run(row, slant) / 2
 
 
-def swatch_shape(row: QRectF, u: float, slant: float = 0.0) -> QPainterPath:
+def swatch_shape(
+    row: QRectF, u: float, slant: float = 0.0, swatch: float | None = None
+) -> QPainterPath:
     """The swatch: flush with the row's square left end, its right edge leaning at ``slant``."""
-    return fill_shape(row, u, slant=slant)
+    return fill_shape(row, u, slant=slant, swatch=swatch)
 
 
-def _lead(row: QRectF, u: float, sweep: float, zone_right: float | None, slant: float) -> float:
+def _lead(
+    row: QRectF,
+    u: float,
+    sweep: float,
+    zone_right: float | None,
+    slant: float,
+    swatch: float | None = None,
+) -> float:
     """Where the solid color ends across the row's middle: past the swatch by ``sweep``.
 
     At a full sweep the end's top corner is at ``zone_right``, so the
     color leans no further right than the zone.
     """
-    swatch_right = swatch_edge(row, u, slant)
+    swatch_right = swatch_edge(row, u, slant, swatch)
     sweep = min(1.0, max(0.0, sweep))
     end = (row.right() if zone_right is None else zone_right) - run(row, slant) / 2
     return swatch_right + (end - swatch_right) * sweep
@@ -257,13 +326,14 @@ def fill_shape(
     sweep: float = 0.0,
     zone_right: float | None = None,
     slant: float = 0.0,
+    swatch: float | None = None,
 ) -> QPainterPath:
     """The solid color: the swatch, swept ``sweep`` of the way to ``zone_right``.
 
     Its left end is the row's square end and its right end leans at
     ``slant``, so the color opens and closes along the swatch's edge.
     """
-    lead = _lead(row, u, sweep, zone_right, slant)
+    lead = _lead(row, u, sweep, zone_right, slant, swatch)
     return _part(row, u, upto(row, lead, slant))
 
 
@@ -295,14 +365,19 @@ def _across(row: QRectF, x: float, length: float, slant: float) -> QLinearGradie
 
 
 def _fade(
-    row: QRectF, color: QColor, u: float, slant: float, share: float = 1.0
+    row: QRectF,
+    color: QColor,
+    u: float,
+    slant: float,
+    share: float = 1.0,
+    swatch: float | None = None,
 ) -> QLinearGradient:
     """The fade from the swatch's edge, its alphas scaled by ``share``.
 
     It starts at the swatch's edge and is gone FADE_END_AT of the row's
     width from its left end, measured across its middle.
     """
-    start = swatch_edge(row, u, slant)
+    start = swatch_edge(row, u, slant, swatch)
     length = max(1.0, row.width() * FADE_END_AT - (start - row.left()))
     mid = (row.width() * FADE_MID_AT - (start - row.left())) / length
     fade = _across(row, start, length, slant)
@@ -313,7 +388,14 @@ def _fade(
 
 
 def _build_fade_layer(
-    texture: tx.Texture, w: float, h: float, color: QColor, u: float, dpr: float, slant: float
+    texture: tx.Texture,
+    w: float,
+    h: float,
+    color: QColor,
+    u: float,
+    dpr: float,
+    slant: float,
+    swatch: float | None = None,
 ) -> QImage:
     """The texture in ``color`` over a ``w`` by ``h`` row's fade, at FADE_SHARE of its alpha.
 
@@ -332,21 +414,27 @@ def _build_fade_layer(
     p = QPainter(image)
     p.fillRect(reach, texture.brush(u, dpr, color, QPointF(0, 0)))
     p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-    p.fillRect(reach, QBrush(_fade(row, color, u, slant, tx.FADE_SHARE)))
+    p.fillRect(reach, QBrush(_fade(row, color, u, slant, tx.FADE_SHARE, swatch)))
     p.end()
     return image
 
 
 def _fade_layer(
-    texture: tx.Texture, row: QRectF, color: QColor, u: float, dpr: float, slant: float
+    texture: tx.Texture,
+    row: QRectF,
+    color: QColor,
+    u: float,
+    dpr: float,
+    slant: float,
+    swatch: float | None = None,
 ) -> QImage:
     layers = _fade_layers.setdefault(texture, {})
-    key = (row.width(), row.height(), color.rgba(), u, dpr, slant)
+    key = (row.width(), row.height(), color.rgba(), u, dpr, slant, swatch)
     layer = layers.get(key)
     if layer is None:
         if len(layers) >= FADE_LAYERS_KEPT:
             del layers[next(iter(layers))]
-        layer = _build_fade_layer(texture, row.width(), row.height(), color, u, dpr, slant)
+        layer = _build_fade_layer(texture, row.width(), row.height(), color, u, dpr, slant, swatch)
         layers[key] = layer
     return layer
 
@@ -361,16 +449,20 @@ def paint_band(
     slant: float = 0.0,
     texture: tx.Texture | None = None,
     dpr: float = 1.0,
+    swatch: float | None = None,
 ) -> None:
     """A team's row: the band, the solid swatch, and the fade under the first rider.
 
+    ``swatch`` is the solid color's width at its foot: a team's block
+    (``block_foot``), or a rider row's bar of SWATCH_W units when None.
     ``sweep`` fills the color solid from the swatch toward ``zone_right``
     (the row's right end when None), 0 none and 1 all of it; while it is
     partway the fill leads with a soft light edge. The row's left end is
     square; ``slant`` leans the swatch's right edge, the fade's start,
     the fill's end, and its light edge at one angle, and the fill's end
-    leans no further right than ``zone_right``. A dark color has no ring;
-    the riders' names carry a dark team (design section 10).
+    leans no further right than ``zone_right``. A color under
+    KEYLINE_CONTRAST against the board takes a light keyline around its
+    solid color, so a Black or Brown team still reads as a block.
 
     ``texture`` lies on the fade in the row's color, at a share of the
     fade's strength, and on the solid color one tone darker; it is
@@ -386,14 +478,20 @@ def paint_band(
     p.drawPath(shape)
     if color:
         c = QColor(color)
-        start = swatch_edge(row, u, slant)
-        p.setBrush(QBrush(_fade(row, c, u, slant)))
+        start = swatch_edge(row, u, slant, swatch)
+        p.save()
+        if zone_right is not None:
+            # The fade and its texture stop at the zone, so the figures
+            # beyond it stand on the bare row however far left they reach.
+            p.setClipRect(QRectF(row.left(), row.top(), zone_right - row.left(), row.height()))
+        p.setBrush(QBrush(_fade(row, c, u, slant, swatch=swatch)))
         p.drawPath(shape)
         if texture is not None:
-            p.drawImage(row.topLeft(), _fade_layer(texture, row, c, u, dpr, slant))
+            p.drawImage(row.topLeft(), _fade_layer(texture, row, c, u, dpr, slant, swatch))
+        p.restore()
 
         # As ``fill_shape`` draws it, from the outline already made.
-        lead = _lead(row, u, sweep, zone_right, slant)
+        lead = _lead(row, u, sweep, zone_right, slant, swatch)
         fill = _part(row, u, upto(row, lead, slant))
         p.setBrush(c)
         p.drawPath(fill)
@@ -410,7 +508,144 @@ def paint_band(
             p.setBrush(QBrush(light))
             near = max(start, lead - edge)
             p.drawPath(_part(row, u, between(row, near, lead, slant)))
+        if t.contrast(c, t.BG) < KEYLINE_CONTRAST:
+            # Inside the color, so the line never reaches the next row.
+            w = KEYLINE_W * u
+            inner = row.adjusted(w / 2, w / 2, 0, -w / 2)
+            line = _part(row, u, upto(inner, lead - w / 2, slant))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            pen = QPen(KEYLINE, w)
+            pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+            p.setPen(pen)
+            p.drawPath(line)
     p.restore()
+
+
+def paint_rider_rule(p: QPainter, row: QRectF, x: float, u: float) -> None:
+    """The quiet rule between a row's two riders, crossing the row's middle at ``x``.
+
+    It leans at the board's slant, as the block's edge does, so it reads
+    as part of the row and not as a column line.
+    """
+    h = min(row.height() * RIDER_RULE_SHARE, RIDER_RULE_MOST * u)
+    mid = row.center().y()
+    lean = t.SLANT * h / 2
+    p.save()
+    p.setPen(QPen(RIDER_RULE, RIDER_RULE_W * u, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+    p.drawLine(QPointF(x - lean, mid + h / 2), QPointF(x + lean, mid - h / 2))
+    p.restore()
+
+
+def block_room(row_h: float, foot: float, f: QFont, lines: int) -> float:
+    """How wide a team name's ``lines`` at ``f`` may run in a block ``foot`` wide at its foot.
+
+    Measured where the block's slanted edge comes nearest the type, at
+    its lowest ink, with TEAM_PAD ems of air each side.
+    """
+    fm = QFontMetricsF(f)
+    # The lines are centered by their capitals (``theme.stacked_lines``).
+    low = row_h / 2 - (block_tall(f, lines) - fm.descent()) / 2 - fm.descent()
+    return foot + t.SLANT * max(0.0, low) - 2 * f.pixelSize() * t.TEAM_PAD
+
+
+def block_tall(f: QFont, lines: int) -> float:
+    """``lines`` of a team name at ``f``, first capitals to last descenders."""
+    fm = QFontMetricsF(f)
+    return fm.capHeight() + (lines - 1) * t.STACK_LEADING * f.pixelSize() + fm.descent()
+
+
+def _broken(name: str, f: QFont, lines: int) -> list[str] | None:
+    """``name`` as ``lines`` lines broken at the spaces that leave the widest line narrowest."""
+    words = name.split()
+    if len(words) < lines:
+        return None
+    fm = QFontMetricsF(f)
+    best = None
+    for cuts in itertools.combinations(range(1, len(words)), lines - 1):
+        bounds = (0, *cuts, len(words))
+        parts = [" ".join(words[a:b]) for a, b in itertools.pairwise(bounds)]
+        if min(len(s) for s in parts) < BLOCK_LINE_LEAST:
+            continue
+        wide = max(fm.horizontalAdvance(s) for s in parts)
+        if best is None or wide < best[0]:
+            best = (wide, parts)
+    return best[1] if best is not None else None
+
+
+def block_lines(name: str, f: QFont, row_h: float, foot: float) -> list[str] | None:
+    """``name`` as the fewest lines, up to BLOCK_LINES, that fit its block at ``f``; None if none do.
+
+    More than one line is taken only while the lines keep inside
+    BLOCK_NAME_HEIGHT of the row.
+    """
+    fm = QFontMetricsF(f)
+    for n in range(1, BLOCK_LINES + 1):
+        if n > 1 and block_tall(f, n) > BLOCK_NAME_HEIGHT * row_h:
+            return None
+        lines = [name] if n == 1 else _broken(name, f, n)
+        if lines is None:
+            return None
+        room = block_room(row_h, foot, f, n)
+        if all(fm.horizontalAdvance(s) <= room for s in lines):
+            return lines
+    return None
+
+
+def _filled(name: str, f: QFont, row_h: float, foot: float) -> list[str]:
+    """A name too long for its block at ``f``: as many lines as the row holds, each filled, the last cut."""
+    fm = QFontMetricsF(f)
+    n = 1
+    while n < BLOCK_LINES and block_tall(f, n + 1) <= BLOCK_NAME_HEIGHT * row_h:
+        n += 1
+    words = name.split()
+    room = block_room(row_h, foot, f, n)
+    lines: list[str] = []
+    while words and len(lines) < n - 1:
+        k = 1
+        while k < len(words) and fm.horizontalAdvance(" ".join(words[: k + 1])) <= room:
+            k += 1
+        lines.append(" ".join(words[:k]))
+        words = words[k:]
+    if words:
+        lines.append(" ".join(words))
+    return lines
+
+
+def block_name_px(names, row_h: float, foot: float, most: float, floor: float) -> int:
+    """The one size every team name of a table takes in its block.
+
+    The largest, up to ``most``, at which every name fits on up to
+    BLOCK_LINES lines; never under ``floor``, where a name too long even
+    there is cut.
+    """
+    least = max(1, round(floor))
+    names = [s for s in names if s]
+    for px in range(max(least, math.floor(most)), least, -1):
+        f = t.font(px, BLOCK_WEIGHT)
+        if all(block_lines(s, f, row_h, foot) for s in names):
+            return px
+    return least
+
+
+def paint_block_name(
+    p: QPainter, row: QRectF, foot: float, name: str, f: QFont, ink: QColor
+) -> None:
+    """A team's name on its block, centered by its capitals, on as few lines as fit.
+
+    A name that fits no way at ``f`` (the table's size is at the floor)
+    fills each line the row's height allows with as many words as fit,
+    and is cut on the last.
+    """
+    if not name:
+        return
+    lines = block_lines(name, f, row.height(), foot)
+    if lines is None:
+        lines = _filled(name, f, row.height(), foot)
+    room = max(0.0, block_room(row.height(), foot, f, len(lines)))
+    pad = f.pixelSize() * t.TEAM_PAD
+    box = QRectF(row.left() + pad, row.top(), room, row.height())
+    for line, s in zip(t.stacked_lines(box, f, len(lines)), lines, strict=True):
+        t.text(p, line, t.elide(s, room, f), f, ink, Qt.AlignmentFlag.AlignCenter)
 
 
 def paint_stacked(
@@ -483,6 +718,7 @@ def paint_start_riders(
     u: float,
     rider_label: str,
     surnames: list[str] | None = None,
+    swatch: float | None = None,
 ) -> None:
     """A team's two riders side by side on its start list row, one half of the row each.
 
@@ -493,7 +729,8 @@ def paint_start_riders(
     halves start clear of the swatch's slanted edge for whatever the
     label may put first in them, so every row on the page keeps one
     column. ``surnames`` holds each rider's stored surname, parallel to
-    ``names``.
+    ``names``; ``swatch`` is the team block's foot (``block_foot``). A
+    quiet rule stands between the halves.
     """
     rh = row.height()
     lasts = entry_surnames(names, surnames or [])
@@ -508,9 +745,12 @@ def paint_start_riders(
     else:
         # The stacked name stands a plate's width further right.
         shift = max(clearance(rh, ph / 2, u), stacked - pw - PLATE_GAP * u)
-    x0 = row.left() + (SWATCH_W + ROW_PAD) * u + shift
+    foot = SWATCH_W * u if swatch is None else swatch
+    x0 = row.left() + foot + ROW_PAD * u + shift
     half = (row.right() - ROW_PAD * u - x0) / 2
     floor = t.MIN_PX * u
+    if len(names) > 1:
+        paint_rider_rule(p, row, x0 + half - RIDER_GAP * u / 2, u)
     for k, name in enumerate(names[:2]):
         bib = bibs[k] if k < len(bibs) else ""
         x = x0 + k * half

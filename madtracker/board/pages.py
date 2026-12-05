@@ -788,6 +788,8 @@ class PreRacePage(Page):
         # the largest whole size measures the list many times over, and a
         # repaint of the same list on the same page needs none of that.
         self._layout: tuple[tuple, tuple[int, float, float]] | None = None
+        # A Madison list's team-name font and what it was worked out for.
+        self._block: tuple[tuple, QFont] | None = None
 
     def set_data(self, data, prev=None) -> None:
         if self.data is None or getattr(self.data, "header", None) != getattr(data, "header", None):
@@ -831,16 +833,18 @@ class PreRacePage(Page):
         self.entry_rows(p, room, d.roster, cols, pitch_cap, name_cap, d.laps)
 
     def team_list(self, p: QPainter, area: QRectF, d: PreRace) -> None:
-        """A Madison's teams, one row each: the riders' names lead and the color identifies.
+        """A Madison's teams, one row each: the team's block, then its riders' names.
 
-        No section label and no team word or name: the start list is
-        riders only (design section 10). The rows share the page down to
+        No section label. Each row opens with the team's block, its color
+        solid with the team's name on it (``team_rows.paint_block_name``),
+        every name at the one size the longest on the list needs, never
+        larger than the surnames (design section 10). The rows share the page down to
         TEAM_FILL_LEAST rows' worth, so fewer teams get larger names and a
         lone team takes half the page. Every page is set for a full page's
         rows, so the names keep one size as the pages turn. The list
         leaves the board at the first sprint or lap, so a row keeps no
         room for a lap. The rows are the table's: a square left end and a
-        swatch whose right edge leans at the score chip's slant
+        block whose right edge leans at the score chip's slant
         (``theme.SLANT``), so the turn to the table crossfades like for
         like.
         """
@@ -853,6 +857,14 @@ class PreRacePage(Page):
         gap = team_rows.ROW_GAP * u
         rh = team_rows.stacked_row_h(bottom - area.y(), per_page, u, TEAM_FILL_LEAST)
         first_px, last_px = team_rows.start_name_px(rh, u)
+        foot = team_rows.block_foot(QRectF(0, 0, area.width(), rh))
+        # Every page's names, so the size holds as the pages turn.
+        names = tuple(e.team or "" for e in d.roster)
+        key = (names, rh, foot, last_px, u)
+        if self._block is None or self._block[0] != key:
+            px = team_rows.block_name_px(names, rh, foot, last_px, t.MIN_PX * u)
+            self._block = (key, t.font(px, team_rows.BLOCK_WEIGHT))
+        block_f = self._block[1]
         for i, e in enumerate(rows):
             row = QRectF(area.x(), area.y() + i * (rh + gap), area.width(), rh)
             team_rows.paint_band(
@@ -863,9 +875,13 @@ class PreRacePage(Page):
                 slant=t.SLANT,
                 texture=self.texture,
                 dpr=self.devicePixelRatioF(),
+                swatch=foot,
             )
+            if e.color:
+                ink = t.team_ink(QColor(e.color))
+                team_rows.paint_block_name(p, row, foot, e.team or "", block_f, ink)
             team_rows.paint_start_riders(
-                p, row, e.bibs, e.names, first_px, last_px, u, self.rider_label, e.surnames
+                p, row, e.bibs, e.names, first_px, last_px, u, self.rider_label, e.surnames, foot
             )
         if pages > 1:
             page_dots(p, area, pages, page, u)
@@ -1265,8 +1281,10 @@ TEAM_PAGE_ROWS = 8
 # from the track as large as the page allows; a lone team takes half the
 # page rather than one row the whole height.
 TEAM_FILL_LEAST = 2
-# A team row's total, its largest type, as a share of the row.
-TEAM_FIGURE_SHARE = 0.76
+# A team row's total, its largest type, as a share of the row: with the
+# team's block, the thing the row is for, so a rider finds the team's
+# color at the left and lands on its total at the right in one glance.
+TEAM_FIGURE_SHARE = 0.84
 # The place beside the total's size: Black weight like the total, a step
 # under it, so the total stays the figure the eye finds first.
 TEAM_PLACE_SCALE = 0.85
@@ -1277,20 +1295,38 @@ TEAM_LAPS_SHARE = 0.44
 # The laps and the penalty stop growing here, as the surnames do: a lone
 # team's or a pair's tall row would otherwise give their columns the width
 # the surnames need, and the total is the figure the riders read.
-TEAM_LAPS_MOST = 96
-# The least the place and the total give way to, so the surnames fit
-# whole beside them; past that a long surname shrinks instead.
-TEAM_FIGURE_LEAST = 84
-# The total gives way to the surnames only down to this many times their
-# size; past it the two step down together, so long surnames never leave
-# the scores smaller than the names beside them.
-TEAM_TOTAL_OVER_SURNAME = 1.45
+TEAM_LAPS_MOST = 72
+# The total's column, at its widest sample, takes at most this share of
+# the page: the total is sized from the row's height and this alone, so a
+# small field's totals stay large whatever the riders are called, and the
+# surnames take what the block and the figures leave.
+TEAM_TOTAL_SHARE = 0.2
 # The riders' surnames, side by side on the row, as a share of its height.
 # They stop growing at the start list's largest surname
-# (``team_rows.START_SURNAME_MOST``): surnames set to a lone team's or a
-# pair's tall row would leave each other no room beside the figures, which
-# give way to them only down to TEAM_FIGURE_LEAST.
+# (``team_rows.START_SURNAME_MOST``), and are set at the size where every
+# surname of LONG_SURNAME characters or fewer fits its half of the row; a
+# longer one shrinks alone, to the floor, and is cut only past it, so one
+# long surname never sets the rest of the table small.
 TEAM_SURNAME_SHARE = 0.48
+LONG_SURNAME = 12
+# With Bibs and Names, a rider's plate before the surname, this many times
+# the surname's size: its digits a little under the surname's capitals.
+TEAM_PLATE_OVER_SURNAME = 1.1
+# A row stacks its two riders, one a line across the whole names area,
+# where that sets the surnames this many times larger than side by side:
+# a small field's tall rows, whose halves would leave the surnames small
+# beside the figures. The two lines take at most TEAM_STACK_HEIGHT of the
+# row, and a plate at most TEAM_STACK_PLATE of a line's pitch, so the two
+# plates never touch.
+TEAM_STACK_GAIN = 1.2
+TEAM_STACK_HEIGHT = 0.8
+TEAM_STACK_PLATE = 0.9
+# Whether a clocked Madison table turns between its names view and its
+# color view (``rotation``), its pages turning with that cycle. Off, the
+# table rests on the names view and turns its pages on the board's pager,
+# as a rider table does: each row's block carries the team at every
+# moment, so the color view shows nothing the block does not.
+MADISON_ROTATES = False
 # The team's name in the color view, as a share of the row's height.
 TEAM_LABEL_SHARE = 0.52
 # The color view's solid color stops this far short of the first figure
@@ -1409,9 +1445,13 @@ def page_dots(p: QPainter, area: QRectF, pages: int, page: int, u: float) -> Non
 class TeamTable(NamedTuple):
     """A Madison table's layout, worked out once per payload and board size.
 
-    A frame of the rotation only reads it, so the motion never measures
-    text. ``labels`` holds each row's team name and its font, in the
-    payload's row order.
+    A frame only reads it, so the motion never measures text.
+    ``labels`` holds each row's color-view team name and its font, in the
+    payload's row order; ``riders`` each row's two surnames as shown and
+    their fonts, by the row's key. ``block_foot`` is the team block's
+    width at its foot and ``block_f`` the one font of its names;
+    ``plate_h`` is a Bibs Only plate's height and ``names_plate_h`` a
+    plate's before a surname with Bibs and Names.
     """
 
     rows_top: float
@@ -1435,6 +1475,11 @@ class TeamTable(NamedTuple):
     surname_f: QFont
     plate_h: float
     labels: list[tuple[str, QFont]]
+    block_foot: float
+    block_f: QFont
+    riders: dict[Key, list[tuple[str, QFont]]]
+    names_plate_h: float
+    stacked: bool
 
 
 # A score chip: its type and its padding as shares of the total's type,
@@ -1651,15 +1696,15 @@ class StandingsPage(Page):
     long name and make the table too busy to parse. One SPRINT PTS
     column carries the sprint points so far and LAPS the laps alone
     ("+1"): a bare number under SPRINTS reads as a count of sprints, and
-    "+1 (+20)" mixes laps with points. The Madison page drops SPRINT PTS,
-    names each team by its riders' surnames on a row of its color, and
-    turns to the team's color and name on a timer (``team_table``). With
-    a clock, each score change plays on its rider's or team's TOTAL as a
+    "+1 (+20)" mixes laps with points. The Madison page drops SPRINT PTS
+    and opens each team's row with its block of color and name, then its
+    riders' surnames; with MADISON_ROTATES it also turns to a color view
+    on a timer (``team_table``). With a clock, each score change plays on its rider's or team's TOTAL as a
     chip, then the rows reorder (``team_play``, ``rider_play``); the
     operator table and the results sheet keep every sprint. More than
     PAGE_ROWS rows (TEAM_PAGE_ROWS for teams) are shown a page at a time;
-    ``advance`` turns the page, and a Madison table with a clock turns its
-    own pages with its rotation.
+    ``advance`` turns the page, and a rotating Madison table turns its own
+    pages with its rotation.
     """
 
     page = 0
@@ -1903,7 +1948,7 @@ class StandingsPage(Page):
 
     def rotates(self) -> bool:
         """Whether the table turns between its names and color views, and its pages, on its own."""
-        return self.clock is not None and self.teams()
+        return MADISON_ROTATES and self.clock is not None and self.teams()
 
     def page_most(self) -> int:
         return TEAM_PAGE_ROWS if self.teams() else PAGE_ROWS
@@ -2433,16 +2478,16 @@ class StandingsPage(Page):
         playing: tuple[Play, Frame, Scene] | None = None,
         turn: Turn | None = None,
     ) -> None:
-        """The Madison page: place, then each team's row, its riders' surnames leading.
+        """The Madison page: place, then each team's row, its block and riders, then its total.
 
-        The row is the start list's: a square left end with the swatch
-        flush against it, and the swatch's right edge, the fade's start,
+        The row is the start list's: a square left end with the team's
+        block flush against it, and the block's right edge, the fade's start,
         and the color view's moving edge at the score chip's slant
         (``theme.SLANT``). The figures sit on its dark right end: the
         laps in the gain or loss color, the penalty while one stands, and
         the total in white, the row's largest type. There is no heading
-        row: the figures' colors and order say which is which. On a timer
-        the row turns to its color view, the name area solid in the team's
+        row: the figures' colors and order say which is which. With
+        MADISON_ROTATES the row turns on a timer to its color view, the name area solid in the team's
         color with the team's name on it, and back (design section 10). ``first`` is the
         payload index of the page's first row. ``playing`` is a score
         change's play, its frame now, and its scene, drawn over the same
@@ -2510,9 +2555,17 @@ class StandingsPage(Page):
             slant=t.SLANT,
             texture=self.texture,
             dpr=self.devicePixelRatioF(),
+            swatch=lay.block_foot,
         )
         # The views' fades scale the painter's opacity, so a row fading in
-        # whole (the turn from the start list) keeps its parts in step.
+        # whole (the turn from the start list) keeps its parts in step. The
+        # block's name gives way as the color view's rises in.
+        if e.color and look.label < 1:
+            p.save()
+            p.setOpacity(p.opacity() * (1 - look.label))
+            ink = t.team_ink(QColor(e.color))
+            team_rows.paint_block_name(p, band, lay.block_foot, e.team or "", lay.block_f, ink)
+            p.restore()
         if look.names > 0:
             p.save()
             p.setOpacity(p.opacity() * look.names)
@@ -2704,14 +2757,25 @@ class StandingsPage(Page):
         score_chip(p, rect, step.text, chip_f, fill, ink, ms, rh, u)
 
     def team_riders(self, p: QPainter, band: QRectF, e: Entry, lay: TeamTable) -> None:
-        """A team's two riders side by side: their surnames, or with Bibs Only their plates.
+        """A team's two riders side by side, a quiet rule between them.
 
-        A rider with no bib yet is named with Bibs Only too, never shown
-        an empty plate, as on the start list.
+        Each is the surname, with Bibs and Names after the rider's plate,
+        or with Bibs Only the plate alone. A rider with no bib yet keeps
+        the plate's slot with Bibs and Names, so the surnames keep one
+        column, and is named with Bibs Only, never shown an empty plate,
+        as on the start list. The strings and their sizes are the
+        layout's (``team_table_layout``), so a frame measures nothing.
         """
         u = self.u
-        surnames = team_rows.entry_surnames(e.names, e.surnames)
-        for k, name in enumerate(e.names[:2]):
+        if lay.stacked and not self.bibs_only:
+            self.stacked_riders(p, band, e, lay)
+            return
+        shown = self._shown_riders(e, lay)
+        if len(shown) > 1:
+            team_rows.paint_rider_rule(
+                p, band, lay.names_x + lay.half - team_rows.RIDER_GAP * u / 2, u
+            )
+        for k, (last, f) in enumerate(shown):
             x = lay.names_x + k * lay.half
             room = max(0.0, lay.half - team_rows.RIDER_GAP * u)
             bib = e.bibs[k] if k < len(e.bibs) else ""
@@ -2719,9 +2783,58 @@ class StandingsPage(Page):
                 ph = lay.plate_h
                 t.plate(p, QRectF(x, band.center().y() - ph / 2, t.plate_width(ph), ph), bib)
                 continue
-            last = team_rows.split_name(name, surnames[k])[1]
+            if lay.names_plate_h:
+                ph = lay.names_plate_h
+                pw = t.plate_width(ph)
+                if bib:
+                    t.plate(p, QRectF(x, band.center().y() - ph / 2, pw, ph), bib)
+                x += pw + team_rows.PLATE_GAP * u
+                room -= pw + team_rows.PLATE_GAP * u
             rect = QRectF(x, band.y(), room, band.height())
-            t.text(p, rect, t.elide(last, room, lay.surname_f), lay.surname_f, t.TEXT)
+            t.text(p, rect, t.elide(last, room, f), f, t.TEXT)
+
+    def stacked_riders(self, p: QPainter, band: QRectF, e: Entry, lay: TeamTable) -> None:
+        """A tall row's two riders one above the other, each across the whole names area.
+
+        Both lines stand on the baselines the table's surname size gives
+        them, centered by their capitals, so a long surname shrunk alone
+        sits on its neighbors' line; each plate is centered on its line's
+        capitals.
+        """
+        u = self.u
+        shown = self._shown_riders(e, lay)
+        room = max(0.0, lay.zone_r - lay.names_x)
+        fm = QFontMetricsF(lay.surname_f)
+        box = QRectF(lay.names_x, band.y(), room, band.height())
+        lines = t.stacked_lines(box, lay.surname_f, 2)
+        for k, (last, f) in enumerate(shown):
+            base = lines[k].y() + fm.ascent()
+            x, w = lay.names_x, room
+            bib = e.bibs[k] if k < len(e.bibs) else ""
+            if lay.names_plate_h:
+                ph = lay.names_plate_h
+                pw = t.plate_width(ph)
+                mid = base - fm.capHeight() / 2
+                if bib:
+                    t.plate(p, QRectF(x, mid - ph / 2, pw, ph), bib)
+                x += pw + team_rows.PLATE_GAP * u
+                w -= pw + team_rows.PLATE_GAP * u
+            fk = QFontMetricsF(f)
+            rect = QRectF(x, base - fk.ascent(), w, fk.height())
+            t.text(p, rect, t.elide(last, w, f), f, t.TEXT)
+
+    @staticmethod
+    def _shown_riders(e: Entry, lay: TeamTable) -> list[tuple[str, QFont]]:
+        """The row's surnames as the layout measured them, or plain for a row it did not."""
+        shown = lay.riders.get(tuple(e.bibs))
+        if shown is None:
+            # A row the layout was not measured on (a play's older table).
+            lasts = team_rows.entry_surnames(e.names, e.surnames)
+            shown = [
+                (team_rows.split_name(n, s)[1], lay.surname_f)
+                for n, s in zip(e.names[:2], lasts, strict=False)
+            ]
+        return shown
 
     def team_table_layout(self, area: QRectF, d: Standings, n: int, bottom: float) -> TeamTable:
         """The Madison table's rows, columns and fonts for this payload on this board.
@@ -2732,7 +2845,9 @@ class StandingsPage(Page):
         turns, and the sizes are decided as though a lap, a penalty, and
         ordinal places stood, so the first lap gained, the first penalty
         given, or the race being decided never steps the totals or the
-        surnames down while the riders read them.
+        surnames down while the riders read them. The total is sized from
+        the row's height and its column's width alone; the names take
+        what the place, the block, and the figures leave.
         """
         u = self.u
         # The rows take the page from its top: there is no heading row.
@@ -2746,6 +2861,7 @@ class StandingsPage(Page):
         # Sized on the whole table, the rows off the track included, so
         # their return on the result never steps the page down.
         whole = self.sized(d).rows
+        floor = t.MIN_PX * u
 
         def widest(strings, f: QFont) -> float:
             return max((t.text_width(s, f) for s in strings if s), default=0.0)
@@ -2753,157 +2869,211 @@ class StandingsPage(Page):
         places = [ordinal(r.rank) if ordinals else str(r.rank) for r in whole]
         decided = [ordinal(r.rank) for r in whole]
         totals = [total_text(r.total) for r in whole if not r.status]
-        lasts = [
-            team_rows.split_name(n, s)[1]
-            for r in whole
-            for n, s in zip(
-                r.entry.names[:2],
-                team_rows.entry_surnames(r.entry.names, r.entry.surnames),
-                strict=False,
-            )
-        ]
-        size = min(rh * TEAM_SURNAME_SHARE, team_rows.START_SURNAME_MOST * u)
         fig_gap = FIGURE_GAP * u
         total_r = area.right() - TEAM_FIGURE_PAD * u
-        # The swatch's right edge leans right as it rises; a tall row's
-        # surnames, and with Bibs Only its plates at their largest, step
-        # right of it, a short row's stay where they are.
-        shift = team_rows.slant_shift(rh, size, u)
-        if self.bibs_only:
-            most = min(rh * team_rows.BIBS_ONLY_PLATE_SHARE, team_rows.BIBS_ONLY_PLATE_MOST * u)
-            shift = max(shift, team_rows.clearance(rh, most / 2, u))
-        pad = (team_rows.SWATCH_W + team_rows.ROW_PAD) * u + shift
 
-        def columns(big_px: float) -> dict:
-            """The fonts and columns with the total at ``big_px``, and the surnames' room.
-
-            The room is what a penalty and ordinal places would leave, so
-            neither steps the surnames down when it comes.
-            """
-            total_f = t.font(big_px, t.HEAVY, tabular=True)
-            # The laps and penalty keep pace with the total, never under the
-            # floor and never past TEAM_LAPS_MOST; their reserved columns are
-            # measured at that size, so the cap gives the surnames the width.
-            laps_px = big_px * TEAM_LAPS_SHARE / TEAM_FIGURE_SHARE
-            num_px = min(max(min(48 * u, rh * 0.7), laps_px), TEAM_LAPS_MOST * u)
-            num = t.font(num_px, t.BOLD, tabular=True)
-            # A column is as wide as its widest figure, the samples standing
-            # in for a lap or a penalty not yet given. The feed leaves a
-            # status row off the board; a page given one keeps the word
-            # clear of the figures beside it.
-            total_col = widest([*totals, *TOTAL_SAMPLES, *(r.status for r in whole)], total_f)
-            shown_laps = [team_laps_text(r.laps) for r in whole if not r.status]
-            shown_pens = [lap_text(r.penalty) for r in d.rows if not r.status]
-            laps_col = widest([*shown_laps, *LAP_SAMPLES], num)
-            pen_col = widest([*shown_pens, *PENALTY_SAMPLES], num)
-            pen_r = total_r - total_col - fig_gap
-            reserve_laps_r = pen_r - pen_col - fig_gap
-
-            def place_column(shown: list[str]) -> tuple[QFont, float]:
-                # The place matches the total's scale until its column would
-                # pass TEAM_PLACE_SHARE of the page: a decided two-team field
-                # sets "2nd" at a row's height, which would take the names' room.
-                f = t.font(big_px * TEAM_PLACE_SCALE, t.HEAVY, tabular=True)
-                most = area.width() * TEAM_PLACE_SHARE - 32 * u
-                if widest(shown, f) > most:
-                    f = t.font(f.pixelSize() * most / widest(shown, f), t.HEAVY, tabular=True)
-                return f, max(80 * u, widest(shown, f) + 32 * u)
-
-            # The places are set at the size their ordinals will take, so
-            # the race being decided never steps them down.
-            place_f, reserve_rank_w = place_column([*places, *decided])
-            rank_w = max(80 * u, widest(places, place_f) + 32 * u)
-            zone_l = area.x() + reserve_rank_w + pad
-            zone_r = reserve_laps_r - laps_col - COLOR_ZONE_GAP * u
-            half = max(0.0, (zone_r - zone_l) / 2)
-            return {
-                "total_f": total_f,
-                "num": num,
-                "total_col": total_col,
-                "laps_col": laps_col,
-                "pen_col": pen_col,
-                "pen_r": pen_r,
-                "reserve_laps_r": reserve_laps_r,
-                "place_f": place_f,
-                "rank_w": rank_w,
-                "room": max(0.0, half - team_rows.RIDER_GAP * u),
-                "reserve_row_x": area.x() + reserve_rank_w,
-                "reserve_zone_r": zone_r,
-            }
-
-        # The place and the total give way to the surnames: they step down
-        # from their share of the row until the widest surname fits whole,
-        # but not under TEAM_TOTAL_OVER_SURNAME times the surnames' size;
-        # past that the surnames step down too, and the total follows them
-        # down to TEAM_FIGURE_LEAST. The surnames are what the stands match
-        # to the jerseys and the totals what the riders race on, so a small
-        # field's growth is for both.
+        # The total: TEAM_FIGURE_SHARE of the row, or smaller where its
+        # widest sample would take more than TEAM_TOTAL_SHARE of the page.
+        most_col = area.width() * TEAM_TOTAL_SHARE
         big_px = rh * TEAM_FIGURE_SHARE
-        least = min(big_px, TEAM_FIGURE_LEAST * u)
-        surname_px = size
-        cols = columns(big_px)
-        while widest(lasts, t.font(surname_px, t.HEAVY)) > cols["room"]:
-            keep = max(least, TEAM_TOTAL_OVER_SURNAME * surname_px)
-            if big_px > keep:
-                big_px = max(keep, big_px * 0.96)
-                cols = columns(big_px)
-            elif surname_px > t.MIN_PX * u:
-                surname_px = max(t.MIN_PX * u, surname_px * 0.97)
-            else:
-                break
-        surname_f = t.font(surname_px, t.HEAVY)
-        total_f, num, place_f, rank_w = (
-            cols["total_f"],
-            cols["num"],
-            cols["place_f"],
-            cols["rank_w"],
+        sample = widest(TOTAL_SAMPLES, t.font(big_px, t.HEAVY, tabular=True))
+        if sample > most_col:
+            big_px = big_px * most_col / sample
+            # Text width is not exactly linear in pixel size (hinting).
+            while widest(TOTAL_SAMPLES, t.font(big_px, t.HEAVY, tabular=True)) > most_col:
+                big_px -= 1
+        total_f = t.font(big_px, t.HEAVY, tabular=True)
+        # The laps and penalty keep pace with the total, never under the
+        # floor and never past TEAM_LAPS_MOST.
+        laps_px = big_px * TEAM_LAPS_SHARE / TEAM_FIGURE_SHARE
+        num = t.font(
+            min(max(min(48 * u, rh * 0.7), laps_px), TEAM_LAPS_MOST * u), t.BOLD, tabular=True
         )
-        total_col, laps_col, pen_col, pen_r = (
-            cols["total_col"],
-            cols["laps_col"],
-            cols["pen_col"],
-            cols["pen_r"],
-        )
-        room = cols["room"]
-        laps_r = cols["reserve_laps_r"] if penalized else pen_r
+        # A column is as wide as its widest figure, the samples standing
+        # in for a lap or a penalty not yet given. The feed leaves a
+        # status row off the board; a page given one keeps the word clear
+        # of the figures beside it.
+        total_col = widest([*totals, *TOTAL_SAMPLES, *(r.status for r in whole)], total_f)
+        shown_laps = [team_laps_text(r.laps) for r in whole if not r.status]
+        shown_pens = [lap_text(r.penalty) for r in d.rows if not r.status]
+        laps_col = widest([*shown_laps, *LAP_SAMPLES], num)
+        pen_col = widest([*shown_pens, *PENALTY_SAMPLES], num)
+        pen_r = total_r - total_col - fig_gap
+        reserve_laps_r = pen_r - pen_col - fig_gap
+        laps_r = reserve_laps_r if penalized else pen_r
+
+        # The place matches the total's scale until its column would pass
+        # TEAM_PLACE_SHARE of the page: a decided two-team field sets "2nd"
+        # at a row's height, which would take the names' room. It is set
+        # at the size its ordinals will take, so the race being decided
+        # never steps it down.
+        place_f = t.font(big_px * TEAM_PLACE_SCALE, t.HEAVY, tabular=True)
+        most_place = area.width() * TEAM_PLACE_SHARE - 32 * u
+        reserved = widest([*places, *decided], place_f)
+        if reserved > most_place:
+            place_f = t.font(place_f.pixelSize() * most_place / reserved, t.HEAVY, tabular=True)
+            reserved = widest([*places, *decided], place_f)
+        reserve_rank_w = max(80 * u, reserved + 32 * u)
+        rank_w = max(80 * u, widest(places, place_f) + 32 * u)
+        reserve_row_x = area.x() + reserve_rank_w
         row_x = area.x() + rank_w
+
+        # The block keeps one width through the race: BLOCK_SHARE of the
+        # row the decided places leave.
+        foot = team_rows.block_foot(QRectF(0, 0, area.right() - reserve_row_x, rh))
+        plated = not self.bibs_only and self.show_bibs
         zone_r = laps_r - laps_col - COLOR_ZONE_GAP * u
-        names_x = row_x + pad
+        reserve_zone_r = reserve_laps_r - laps_col - COLOR_ZONE_GAP * u
+
+        # Each rider's surname as the row shows it.
+        shared = team_rows.shared_surnames(r.entry for r in whole)
+        shown = {
+            row_key(r): [
+                team_rows.row_surname(name, last, shared)
+                for name, last in zip(
+                    r.entry.names[:2],
+                    team_rows.entry_surnames(r.entry.names, r.entry.surnames),
+                    strict=False,
+                )
+            ]
+            for r in whole
+        }
+        usual = [s for ss in shown.values() for s in ss if len(s) <= LONG_SURNAME]
+
+        def plan(stacked: bool) -> tuple[float, float, float, float]:
+            """(surname px, the names' lead past the row's left end, plate height, a name's room).
+
+            Side by side, each rider has half the names' area; stacked,
+            each has a line of all of it. The room is what a penalty and
+            ordinal places would leave, so neither steps the surnames
+            down when it comes. The block's right edge leans right as it
+            rises, so a tall row's names and plates, at their largest,
+            step right of it, and a short row's stay where they are.
+            """
+            most = min(rh * TEAM_SURNAME_SHARE, team_rows.START_SURNAME_MOST * u)
+            if stacked:
+                most = team_rows.START_SURNAME_MOST * u
+                while most > floor and stack_tall(most) > rh * TEAM_STACK_HEIGHT:
+                    most -= 1
+
+            def plate(px: float) -> float:
+                if not plated:
+                    return 0.0
+                ph = min(px * TEAM_PLATE_OVER_SURNAME, rh * team_rows.PLATE_SHARE)
+                ph = min(ph, team_rows.PLATE_MOST * u)
+                return min(ph, t.STACK_LEADING * px * TEAM_STACK_PLATE) if stacked else ph
+
+            fm = QFontMetricsF(t.font(most, t.HEAVY))
+            if stacked:
+                rise = (fm.capHeight() + t.STACK_LEADING * most) / 2
+                plate_top = t.STACK_LEADING * most / 2 + plate(most) / 2
+            else:
+                rise = fm.capHeight() - (fm.ascent() - fm.descent()) / 2
+                plate_top = plate(most) / 2
+            shift = team_rows.clearance(rh, max(rise, plate_top), u)
+            if self.bibs_only:
+                big = min(rh * team_rows.BIBS_ONLY_PLATE_SHARE, team_rows.BIBS_ONLY_PLATE_MOST * u)
+                shift = max(shift, team_rows.clearance(rh, big / 2, u))
+            lead = foot + team_rows.ROW_PAD * u + shift
+            area_w = max(0.0, reserve_zone_r - reserve_row_x - lead)
+            room = area_w if stacked else max(0.0, area_w / 2 - team_rows.RIDER_GAP * u)
+
+            def need(px: float) -> float:
+                w = widest(usual, t.font(px, t.HEAVY))
+                if plated:
+                    w += t.plate_width(plate(px)) + team_rows.PLATE_GAP * u
+                return w
+
+            px = max(floor, most)
+            while px > floor and need(px) > room:
+                px = max(floor, px - 1)
+            names_room = room
+            if plated:
+                names_room -= t.plate_width(plate(px)) + team_rows.PLATE_GAP * u
+            return px, lead, plate(px), names_room
+
+        def stack_tall(px: float) -> float:
+            """Two stacked surnames' height, first capitals to last descenders, at ``px``."""
+            fm = QFontMetricsF(t.font(px, t.HEAVY))
+            return fm.capHeight() + t.STACK_LEADING * px + fm.descent()
+
+        def cut(p: tuple[float, float, float, float]) -> int:
+            """How many surnames would be cut even at the floor."""
+            f = t.font(floor, t.HEAVY)
+            return sum(t.text_width(s, f) > p[3] for ss in shown.values() for s in ss)
+
+        side = plan(False)
+        stack = plan(True)
+        # A row stacks its riders, one a line, where that sets them
+        # TEAM_STACK_GAIN larger, a small field's tall rows, or where side
+        # by side would cut most of the field's surnames and stacked cuts
+        # fewer. One long surname never decides it: it shrinks alone.
+        # Bibs Only's plates stay side by side, where they are already
+        # large.
+        side_cut, stack_cut = cut(side), cut(stack)
+        riders = sum(len(ss) for ss in shown.values())
+        stacked = not self.bibs_only and (
+            stack[0] >= TEAM_STACK_GAIN * side[0]
+            or (2 * side_cut > riders and stack_cut < side_cut)
+        )
+        surname_px, lead, names_plate_h, names_room = stack if stacked else side
+        room = side[3] + (t.plate_width(side[2]) + team_rows.PLATE_GAP * u if plated else 0)
+        surname_f = t.font(surname_px, t.HEAVY)
+        names_x = row_x + lead
         half = max(0.0, (zone_r - names_x) / 2)
-        floor_px = round(t.MIN_PX * u)
-        scale = t.fit_scale([(s, room, surname_f) for s in lasts], floor=t.MIN_PX * u / surname_px)
-        surname_f = t.font(max(math.floor(surname_px * scale), floor_px), t.HEAVY)
-        # Text width is not exactly linear in pixel size (hinting).
-        while surname_f.pixelSize() > floor_px and widest(lasts, surname_f) > room:
-            surname_f = t.font(surname_f.pixelSize() - 1, t.HEAVY)
-        plate_h = min(
+
+        # Each surname's size: the table's, or for a long one smaller,
+        # alone, down to the floor.
+        riders: dict[Key, list[tuple[str, QFont]]] = {}
+        for k, strings in shown.items():
+            sized = []
+            for s in strings:
+                f = surname_f
+                w = t.text_width(s, f)
+                if w > names_room > 0:
+                    px = max(round(floor), math.floor(f.pixelSize() * names_room / w))
+                    f = t.font(px, t.HEAVY)
+                    # Text width is not exactly linear in pixel size (hinting).
+                    while f.pixelSize() > round(floor) and t.text_width(s, f) > names_room:
+                        f = t.font(f.pixelSize() - 1, t.HEAVY)
+                sized.append((s, f))
+            riders[k] = sized
+
+        plate_most = min(
             rh * team_rows.BIBS_ONLY_PLATE_SHARE,
             team_rows.BIBS_ONLY_PLATE_MOST * u,
             room / t.plate_width(1.0),
         )
+        # Every block's name at one size, the size the longest needs, never
+        # larger than the surnames; with Bibs Only, whose plates stand in
+        # for them, never larger than the surnames' share of the row.
+        most = surname_px
+        if self.bibs_only:
+            most = min(rh * TEAM_SURNAME_SHARE, team_rows.START_SURNAME_MOST * u)
+        block_px = team_rows.block_name_px(
+            [r.entry.team or "" for r in whole], rh, foot, most, floor
+        )
+        block_f = t.font(block_px, team_rows.BLOCK_WEIGHT)
 
         # The color view's team name: as large as its share of the row
         # while it fits the area, then smaller down to the floor, then cut.
         # Like the surnames and the plates, it is sized for the area a
         # penalty and ordinal places would leave, and placed in the area
-        # drawn, so neither steps it down when it comes.
-        # The room is inside the color's square left end and its slanted
-        # right end where it crosses the row's middle, as the name is
-        # placed (``team_row``).
+        # drawn, so neither steps it down when it comes. The room is
+        # inside the color's square left end and its slanted right end
+        # where it crosses the row's middle, as the name is placed
+        # (``team_row``).
         run = t.SLANT * rh
-        label_room = (
-            cols["reserve_zone_r"] - cols["reserve_row_x"] - 2 * team_rows.ROW_PAD * u - run / 2
-        )
+        label_room = reserve_zone_r - reserve_row_x - 2 * team_rows.ROW_PAD * u - run / 2
         labels = []
         for r in d.rows:
             name = r.entry.team or ""
             f = t.font(rh * TEAM_LABEL_SHARE, t.HEAVY)
             w = t.text_width(name, f)
             if w > label_room > 0:
-                px = max(t.MIN_PX * u, f.pixelSize() * label_room / w)
-                f = t.font(px, t.HEAVY)
+                f = t.font(max(floor, f.pixelSize() * label_room / w), t.HEAVY)
                 # Text width is not exactly linear in pixel size (hinting).
-                while f.pixelSize() > round(t.MIN_PX * u) and t.text_width(name, f) > label_room:
+                while f.pixelSize() > round(floor) and t.text_width(name, f) > label_room:
                     f = t.font(f.pixelSize() - 1, t.HEAVY)
             labels.append((name, f))
         return TeamTable(
@@ -2926,8 +3096,13 @@ class StandingsPage(Page):
             names_x=names_x,
             half=half,
             surname_f=surname_f,
-            plate_h=plate_h,
+            plate_h=plate_most,
             labels=labels,
+            block_foot=foot,
+            block_f=block_f,
+            riders=riders,
+            names_plate_h=names_plate_h,
+            stacked=stacked,
         )
 
 
