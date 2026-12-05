@@ -469,17 +469,16 @@ def test_the_eliminated_card_bar_is_the_out_color(qtbot, monkeypatch, drawn, fre
     assert [c for s, _r, _px, c in drawn if s == label] == [(t.OUT if fresh else t.MUTED).name()]
 
 
-def test_the_podium_bars_are_the_accent_and_the_rest_neutral(qtbot, monkeypatch):
+def test_the_podium_bars_are_the_accent_and_the_rest_have_none(qtbot, monkeypatch):
     """Every place is a rider row; the podium's three bars are the accent,
-    as 1st is, and the rest neutral. A venue's accent follows."""
-    from madtracker.board import team_rows
+    as 1st is, and the rows below it have no bar. A venue's accent follows."""
     from madtracker.board import theme as t
 
     bands = record_bands(monkeypatch)
     w = render(qtbot, "finish", result(8))
     page = w.pages["finish"]
     accent = t.ACCENT.name()
-    assert [b["color"] for b in bands] == [accent] * 3 + [team_rows.RIDER_BAR] * 5
+    assert [b["color"] for b in bands] == [accent] * 3 + [None] * 5
     assert {b["slant"] for b in bands} == {t.SLANT}
     assert all(b["texture"] is page.texture for b in bands)
     bands.clear()
@@ -497,7 +496,7 @@ def test_the_podium_bars_are_the_accent_and_the_rest_neutral(qtbot, monkeypatch)
     tied.placings[3].place = 3
     bands.clear()
     render(qtbot, "finish", tied)
-    assert [b["color"] for b in bands] == [accent] * 4 + [team_rows.RIDER_BAR] * 4
+    assert [b["color"] for b in bands] == [accent] * 4 + [None] * 4
 
 
 def test_the_result_sizes_design_section_10_states_at_1080(qtbot, drawn):
@@ -532,6 +531,62 @@ def test_an_undecided_results_rows_hold_still_as_its_places_are_decided(qtbot, m
     assert len(lefts) == 1
 
 
+# Invented riders of every length, a few long enough that a full result
+# cuts or initials them.
+RESULT_NAMES = [
+    "Arlo Quillan", "Maribel Vanterpool-Ashcombe", "Corin Fallowby", "Dov Okonjeru",
+    "Emrys Brandquist", "Fenna Pell", "Gideon Szymczakowski", "Hale Haddington",
+    "Ines Fairbrother", "Jory Ng", "Kestrel Lindqvaard", "Linnea Delacourt-Moreno",
+    "Mace Mori", "Nell Callowhill", "Odile Abernethy-Cole", "Pip Fox", "Quinlan Kowalewski",
+    "Rue Yoon", "Saffi Whitcombe", "Tamsin Duchesne", "Ugo Rahimova", "Vida Brookfield",
+    "Wren Ostrowiecki", "Xavi Navarrete", "Yara Fischbach", "Zeke Gallardo",
+    "Anouk Petrakova", "Bram Okafor", "Cleo Ferreirinha", "Dax Morrow", "Edda Szaboles",
+    "Finn Quill", "Gail Trant", "Hux Vargason", "Isla Wunder", "Jules Zellweger",
+]  # fmt: skip
+# How many characters of each name below the podium a plain column of
+# names sets at that board size (a name cut to "D. Okonje…" is 9): the
+# least the rows below the podium show. At 1080 a full result shows its
+# first 24 places.
+COLUMN_CHARS_1024 = [9, 8, 10, 8, 8, 11, 7, 9, 9, 9, 9, 8, 7, 8, 8, 8, 8, 8, 9, 8, 9]
+COLUMN_CHARS_1080 = [12, 16, 10, 16, 15, 16, 7, 18, 19, 9, 15, 17, 7, 18, 8, 15, 15, 12, 15, 16, 14]
+
+
+@pytest.mark.parametrize(
+    ("size", "n"),
+    [
+        ((1024, 768), 24),
+        ((1920, 1080), 18),
+        ((1920, 1080), 24),
+        ((1920, 1080), 27),
+        ((1920, 1080), 36),
+    ],
+)
+def test_the_rows_below_the_podium_give_their_names_the_room(qtbot, drawn, size, n):
+    """Below the podium a row has no bar, so each name there shows at
+    least as many characters as a plain column of names would."""
+    from madtracker.board import theme as t
+
+    data = P.Finish(
+        header=FINAL,
+        placings=[
+            P.Placing(i + 1, P.Entry(bibs=[str(10 + 3 * i)], names=[RESULT_NAMES[i]]))
+            for i in range(n)
+        ],
+    )
+    render(qtbot, "finish", data, size=size)
+    least = COLUMN_CHARS_1024 if size[0] == 1024 else COLUMN_CHARS_1080
+    for name, want in zip(RESULT_NAMES[3:n], least, strict=False):
+        short = t.initialed(name)
+        shown = [
+            s
+            for s, *_ in drawn
+            if s in (name, short) or (s.endswith("…") and short.startswith(s[:-1]))
+        ]
+        assert len(shown) == 1, name
+        got = len(shown[0]) - shown[0].endswith("…")
+        assert got >= want, (name, shown[0])
+
+
 @pytest.mark.parametrize("long", [False, True], ids=["usual", "long"])
 @pytest.mark.parametrize("label", ["bibs_names", "names", "bibs"])
 @pytest.mark.parametrize(("layout", "n"), ROW_PAGES)
@@ -541,7 +596,9 @@ def test_the_result_and_elimination_names_clear_the_bar(
 ):
     """However tall the row or card, every plate, name, and lap chip on it
     keeps SLANT_AIR from the bar's slanted edge where it leans nearest,
-    and stays inside it; a place stands left of its row, as on the table."""
+    and stays inside it; a place stands left of its row, as on the table.
+    A result's row below the podium has no bar: its entry stands inside
+    the row's square left end."""
     from madtracker.board import team_rows
     from madtracker.board import theme as t
 
@@ -553,12 +610,18 @@ def test_the_result_and_elimination_names_clear_the_bar(
     page = w.pages[layout]
     u = page.u
     air = team_rows.SLANT_AIR * u - 0.01
-    rows = [b["row"] for b in bands]
+    rows = [(b["row"], b["color"]) for b in bands]
     assert rows
     digits = {t.PLATE_TEXT.name(), t.PLATE_OUT_TEXT.name()}
     mine = [(s, ink) for s, ink, _px, c, dev in texts if dev is page and c not in digits]
     ordinals = {P.ordinal(i) for i in range(1, n + 1)}
-    for row in rows:
+
+    def clear(row: QRectF, color, x: float, top: float) -> bool:
+        if color is None:
+            return x >= row.left()
+        return swatch_air(row, x, top, u) >= air
+
+    for row, color in rows:
         for s, ink in mine:
             if s in ordinals:
                 # Its own row's, not the next column's.
@@ -567,15 +630,15 @@ def test_the_result_and_elimination_names_clear_the_bar(
                 continue
             if not row.contains(ink.center()):
                 continue
-            assert swatch_air(row, ink.left(), ink.top(), u) >= air, s
+            assert clear(row, color, ink.left(), ink.top()), s
             assert ink.right() <= row.right(), s
         for pl in [pl for pl in plates if row.contains(pl.center())]:
-            assert swatch_air(row, pl.left(), pl.top(), u) >= air
+            assert clear(row, color, pl.left(), pl.top())
             assert row.top() <= pl.top() and pl.bottom() <= row.bottom()
             assert pl.right() <= row.right()
         for c, dev in chips:
             if dev is page and row.contains(c.center()):
-                assert swatch_air(row, c.left(), c.top(), u) >= air
+                assert clear(row, color, c.left(), c.top())
                 assert c.right() <= row.right()
 
 

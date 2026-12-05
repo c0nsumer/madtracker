@@ -2990,6 +2990,13 @@ PLACE_GAP = 20
 REST_PLACES = range(4, 28)
 # Between an entry and its row's rounded right end, as on a list's rows.
 ROW_END_PAD = 18
+# A row below the podium has no bar, so its entry has that room. Its
+# place, its square end, and its entry sit this close, and a cut name
+# runs nearly to its rounded end, so 24 places in three columns on a 4:3
+# board show as much of each name as a plain column of names would.
+REST_PLACE_GAP = 8
+REST_LEAD = 8
+REST_END_PAD = 6
 
 
 class FinishPage(Page):
@@ -2997,7 +3004,8 @@ class FinishPage(Page):
 
     Every place is a rider row (design section 10), its place standing
     left of it as on the table: the podium's bars are the accent, as
-    1st is, and the rest are neutral. A points race never comes here:
+    1st is. The rows below the podium have no bar, so their names have
+    its room: a bar there would say nothing. A points race never comes here:
     its standings table stays up to the end and reads as the result
     once stamped (``StandingsPage.ordinals``).
     """
@@ -3084,13 +3092,7 @@ class FinishPage(Page):
         # Blocks alone in two columns: at their names, so the lap chips
         # sit beside them rather than at the far end of a bar.
         self.team_fill = 0.0
-        scale = self.entry_scale(
-            [pl.entry for pl in rest],
-            self._small_name_rect(QRectF(0, y, col_w, rh), teams),
-            38 * u * g,
-            False,
-            laps=[pl.laps for pl in rest],
-        )
+        scale = self.rest_scale(rest, QRectF(0, y, col_w, rh), teams)
         for i, pl in enumerate(rest):
             c, r = divmod(i, per_col)
             x = area.x() + c * (col_w + gap)
@@ -3175,17 +3177,7 @@ class FinishPage(Page):
             if whole and alone:
                 self.g = g
                 self.team_fill = 0.0
-                rest_rect = self._small_name_rect(QRectF(0, 0, col_w, rest_h(g)), rest_teams)
-                whole = (
-                    self.entry_scale(
-                        [pl.entry for pl in alone],
-                        rest_rect,
-                        38 * u * g,
-                        False,
-                        laps=[pl.laps for pl in alone],
-                    )
-                    >= 1.0
-                )
+                whole = self.rest_scale(alone, QRectF(0, 0, col_w, rest_h(g)), rest_teams) >= 1.0
             if whole:
                 return g
             g = max(1.0, g * 0.96)
@@ -3205,16 +3197,49 @@ class FinishPage(Page):
         """The row below the podium in the slot ``r``: past the widest place, to the column's end."""
         f = self._rest_place_font()
         place_w = max(t.text_width(ordinal(k), f) for k in self.rest_places)
-        left = r.x() + place_w + PLACE_GAP * self.u * self.g
+        left = r.x() + place_w + REST_PLACE_GAP * self.u * self.g
         gap = band_gap(r.height(), self.u)
         return QRectF(left, r.y() + gap / 2, r.right() - left, r.height() - gap)
 
-    def _small_name_rect(self, r: QRectF, teams: bool = False) -> QRectF:
+    def rest_scale(self, rest: list[Placing], r: QRectF, teams: bool) -> float:
+        """One scale for the rows below the podium in slots like ``r``.
+
+        A row tied onto the podium has a bar, so less room for its name;
+        the scale suits it as well as the rows without one.
+        """
+        u = self.u * self.g
+        scale = 1.0
+        for barred in (False, True):
+            rows = [pl for pl in rest if (pl.place <= 3) == barred]
+            if rows:
+                scale = min(
+                    scale,
+                    self.entry_scale(
+                        [pl.entry for pl in rows],
+                        self._small_name_rect(r, teams, barred),
+                        38 * u,
+                        False,
+                        laps=[pl.laps for pl in rows],
+                    ),
+                )
+        return scale
+
+    def _small_name_rect(self, r: QRectF, teams: bool = False, barred: bool = False) -> QRectF:
+        """A row's entry below the podium: clear of its bar when ``barred``.
+
+        Without a bar the entry stands REST_LEAD from the row's square
+        left end and runs to REST_END_PAD from its rounded right end.
+        """
         u = self.u * self.g
         band = self.rest_band(r)
         h = r.height() - 12 * u
-        x = band.x() + self.bar_lead(band.height(), h, 38 * u, teams)
-        return QRectF(x, r.y() + 6 * u, max(0.0, band.right() - ROW_END_PAD * self.u - x), h)
+        if barred:
+            x = band.x() + self.bar_lead(band.height(), h, 38 * u, teams)
+            end = ROW_END_PAD * self.u
+        else:
+            x = band.x() + REST_LEAD * u
+            end = REST_END_PAD * u
+        return QRectF(x, r.y() + 6 * u, max(0.0, band.right() - end - x), h)
 
     def small_placing(
         self, p: QPainter, r: QRectF, pl: Placing, scale: float, teams: bool = False
@@ -3222,11 +3247,12 @@ class FinishPage(Page):
         u = self.u * self.g
         band = self.rest_band(r)
         # A rider tied onto the podium below its first three rows is on
-        # the podium, so takes its accent.
+        # the podium, so takes its accent bar; the other rows have none.
+        podium = pl.place <= 3
         team_rows.paint_band(
             p,
             band,
-            t.ACCENT.name() if pl.place <= 3 else team_rows.RIDER_BAR,
+            t.ACCENT.name() if podium else None,
             self.u,
             slant=t.SLANT,
             texture=self.texture,
@@ -3241,7 +3267,7 @@ class FinishPage(Page):
         )
         self.entry_line(
             p,
-            self._small_name_rect(r, teams),
+            self._small_name_rect(r, teams, podium),
             pl.entry,
             38 * u,
             two_line_names=False,
