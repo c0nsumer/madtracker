@@ -632,12 +632,8 @@ class Page(QWidget):
         cols: int,
         pitch_cap: float = 112,
         name_cap: float = 46,
-        barred: bool = False,
     ) -> tuple[int, float, float, QRectF, tuple[float, float, float, float]]:
-        """``entry_rows``' layout: rows a column, pitch, name size, first entry rect, padding.
-
-        ``barred`` lays out rider rows, whose entries stand clear of the bar.
-        """
+        """``entry_rows``' layout: rows a column, pitch, name size, first entry rect, padding."""
         u = self.u
         col_w = (area.width() - LIST_COL_GAP * u * (cols - 1)) / cols
         fit = max(1, int(area.height() // (LIST_MIN_PITCH * u)))
@@ -646,8 +642,7 @@ class Page(QWidget):
         size = min(name_cap * u, pitch * LIST_NAME_SHARE)
         band_h = pitch - band_gap(pitch, u)
         vpad = min(8 * u, pitch * 0.07)
-        left = self.bar_lead(band_h, band_h - 2 * vpad, size) if barred else 18 * u
-        pad = (left, vpad, -18 * u, -vpad)
+        pad = (18 * u, vpad, -18 * u, -vpad)
         inner = QRectF(area.x(), area.y(), col_w, band_h).adjusted(*pad)
         return per_col, pitch, size, inner, pad
 
@@ -678,11 +673,9 @@ class Page(QWidget):
         area: QRectF,
         entries: list[Entry],
         cols: int,
-        fill: QColor,
         pitch_cap: float = 112,
         name_cap: float = 46,
         laps: list[int] | None = None,
-        bar: str | None = None,
     ) -> None:
         """Entries as banded rows in ``cols`` columns, filled top to bottom.
 
@@ -690,16 +683,16 @@ class Page(QWidget):
         a long list sets smaller type in shorter rows; at 24 riders a
         fixed 46 px name would lose its descenders to the next row. Rows never
         go tighter than LIST_MIN_PITCH: what still does not fit is left off,
-        never drawn over itself. With ``bar`` the rows are rider rows, the
-        Madison's row with a bar of that color (``team_rows.paint_band``);
-        without it each is a rounded band of ``fill``.
+        never drawn over itself. Each row is the Madison's row without a
+        bar (``team_rows.paint_band``): a list of riders has no leader, so
+        a bar would say nothing, and the names take its room.
         """
         u = self.u
         if not entries:
             return
         gap = LIST_COL_GAP * u
         per_col, pitch, size, inner, pad = self.rows_geometry(
-            area, len(entries), cols, pitch_cap, name_cap, barred=bar is not None
+            area, len(entries), cols, pitch_cap, name_cap
         )
         col_w = (area.width() - gap * (cols - 1)) / cols
         band_h = inner.height() + pad[1] - pad[3]
@@ -708,20 +701,7 @@ class Page(QWidget):
         for i, entry in enumerate(entries):
             c, r = divmod(i, per_col)
             row = QRectF(area.x() + c * (col_w + gap), area.y() + r * pitch, col_w, band_h)
-            if bar is None:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(fill)
-                p.drawRoundedRect(row, 10 * u, 10 * u)
-            else:
-                team_rows.paint_band(
-                    p,
-                    row,
-                    bar,
-                    u,
-                    slant=t.SLANT,
-                    texture=self.texture,
-                    dpr=self.devicePixelRatioF(),
-                )
+            team_rows.paint_band(p, row, None, u)
             lap = laps[i] if laps and i < len(laps) else 0
             self.entry_line(p, row.adjusted(*pad), entry, size, scale=scale, laps=lap)
 
@@ -848,9 +828,7 @@ class PreRacePage(Page):
             # A copy, so a payload changed where it stands is not taken for the one measured.
             self._layout = ((*key[:-1], copy.deepcopy(d)), self.list_layout(room, d))
         cols, pitch_cap, name_cap = self._layout[1]
-        # Rider rows, every bar neutral: a start list has no leader.
-        bar = team_rows.RIDER_BAR
-        self.entry_rows(p, room, d.roster, cols, t.ROW, pitch_cap, name_cap, d.laps, bar)
+        self.entry_rows(p, room, d.roster, cols, pitch_cap, name_cap, d.laps)
 
     def team_list(self, p: QPainter, area: QRectF, d: PreRace) -> None:
         """A Madison's teams, one row each: the riders' names lead and the color identifies.
@@ -909,9 +887,7 @@ class PreRacePage(Page):
         best = None
         for cols, pitch_cap, name_cap in plans:
             caps = self.grown_caps(room, d.roster, cols, pitch_cap, name_cap)
-            _per, pitch, size, _inner, _pad = self.rows_geometry(
-                room, count, cols, *caps, barred=True
-            )
+            _per, pitch, size, _inner, _pad = self.rows_geometry(room, count, cols, *caps)
             if best is None:
                 best, least_pitch = (size, cols, caps), pitch
             elif size > best[0] * ONE_COLUMN_GAIN and pitch >= least_pitch:
@@ -945,9 +921,7 @@ class PreRacePage(Page):
             # The rows never come out shorter than the base list's, which
             # would cost the plates what the names gain.
             caps = (max(size / LIST_NAME_SHARE / u, pitch_cap), size / u)
-            _per, _pitch, got, inner, _pad = self.rows_geometry(
-                room, len(roster), cols, *caps, barred=True
-            )
+            _per, _pitch, got, inner, _pad = self.rows_geometry(room, len(roster), cols, *caps)
             if self.entry_scale(roster, inner, got, True, laps) >= 1.0:
                 return caps
             size *= 0.96
@@ -1020,9 +994,10 @@ class EliminationPage(Page):
     ``fresh`` is set by the window for a few seconds after an elimination
     and drives the red treatment; afterwards the card stays, quieter, so a
     spectator who looked away can still see who went. Every card and row
-    is a rider row (design section 10): the riders still in have the
-    neutral bar, since an elimination has no leader, and the last-out
-    card's bar is the out color.
+    is a rider row (design section 10): the riders still in have no
+    bar, since an elimination has no leader, so their names and plates
+    have its room; the last-out card's bar is the out color, the one bar
+    on the page.
     """
 
     fresh = True
@@ -1058,17 +1033,15 @@ class EliminationPage(Page):
         block_px = min((88 if final else 52) * u, ch * 0.26)
         card_px = min((64 if final else 36) * u, ch * 0.15)
         # Every card has one geometry, worked out on one card at the
-        # origin: the content centers on the room the bar leaves at the
-        # content's top, at its largest, so every card reads the same.
-        frame = QRectF(0, 0, cw, ch)
-        right = cw - CARD_PAD * u
+        # origin, its content centered, so every card reads the same.
+        axis = cw / 2
         if self.show_bibs:
             name_rect = QRectF(16 * u, ch * 0.64, cw - 32 * u, ch * 0.28)
             f = t.font(card_px, t.SEMI)
-            room = self.line_room(name_rect, f, frame)
-            scale = t.fit_scale(((n, room, f) for n in names), self.name_floor(card_px))
+            scale = t.fit_scale(
+                ((n, name_rect.width(), f) for n in names), self.name_floor(card_px)
+            )
             plate_top = ch * 0.13
-            axis = self.card_axis(frame, plate_top, right)
             # One plate size from four left to two, the least any of their
             # layouts holds, and never more for five or six: the plates
             # never shrink as riders go out. The last rider's card is the
@@ -1080,11 +1053,7 @@ class EliminationPage(Page):
             ph = own if n == 1 else (least if final else min(own, least))
         else:
             inner = QRectF(16 * u, 10 * u, cw - 32 * u, ch - 20 * u)
-            scale = self.block_scale(names, inner, block_px, frame)
-            # A name on two lines stands highest.
-            f = t.font(block_px, t.BOLD)
-            axis = self.card_axis(frame, caps_top(t.stacked_lines(inner, f, 2)[0], f), right)
-        dpr = self.devicePixelRatioF()
+            scale = self.block_scale(names, inner, block_px)
         for i, entry in enumerate(d.remaining):
             r, c = divmod(i, cols)
             x = grid.x() + c * (cw + cg)
@@ -1093,9 +1062,7 @@ class EliminationPage(Page):
                 # between the two, so the three read as one group.
                 x = grid.x() + (grid.width() - cw) / 2
             card = QRectF(x, top + r * (ch + cg), cw, ch)
-            team_rows.paint_band(
-                p, card, team_rows.RIDER_BAR, u, slant=t.SLANT, texture=self.texture, dpr=dpr
-            )
+            team_rows.paint_band(p, card, None, u)
             at = card.topLeft()
             name = names[i]
             if not self.show_bibs:
@@ -1105,8 +1072,6 @@ class EliminationPage(Page):
                     name,
                     block_px,
                     scale=scale,
-                    card=card,
-                    axis=card.x() + axis,
                 )
                 continue
             pw = t.plate_width(ph)
@@ -1114,8 +1079,8 @@ class EliminationPage(Page):
             t.plate(p, QRectF(card.x() + axis - pw / 2, card.y() + plate_top, pw, ph), bib)
             line = name_rect.translated(at)
             f = t.scaled(t.font(card_px, t.SEMI), scale)
-            shown = t.fit_name(name, self.line_room(line, f, card), f)
-            self.card_line(p, line, shown, f, t.TEXT, card, card.x() + axis)
+            shown = t.fit_name(name, line.width(), f)
+            self.card_line(p, line, shown, f, t.TEXT)
         self._side(p, side, n)
 
     def cards(self, width: float, height: float, n: int) -> tuple[int, float, float]:
@@ -1149,22 +1114,17 @@ class EliminationPage(Page):
         The plate grows with the card, but never past the size a
         three-digit bib needs, and never wider than the card less a
         margin, or three left on a wide monitor would draw plates taller
-        than the cards are wide, running into each other; nor wider than
-        the room the bar leaves it at the plate's top.
+        than the cards are wide, running into each other.
         """
         u = self.u
-        top = ch * 0.13
-        room = cw - CARD_PAD * u - team_rows.bar_clear(QRectF(0, 0, cw, ch), top, u)
         unit = t.plate_width(1.0)
-        return max(0.0, min(ch * 0.46, PLATE_CAP * u, (cw - 48 * u) / unit, room / unit))
+        return max(0.0, min(ch * 0.46, PLATE_CAP * u, (cw - 48 * u) / unit))
 
     def _rows(self, p: QPainter, area: QRectF) -> None:
         """The riders still in as columns of rider rows, for a big field."""
         d: Elimination = self.data
         cols = max(2, self.list_columns(len(d.remaining), area.height()))
-        self.entry_rows(
-            p, area, d.remaining, cols, t.CARD, name_cap=ROW_NAME_PX, bar=team_rows.RIDER_BAR
-        )
+        self.entry_rows(p, area, d.remaining, cols, name_cap=ROW_NAME_PX)
 
     def _side(self, p: QPainter, side: QRectF, n: int) -> None:
         """The side column: who just went, how many are left, who went before."""
@@ -2100,9 +2060,9 @@ class StandingsPage(Page):
         """The Points Race and Tempo Race page: a heading row, then a rider row per rider.
 
         The place stands left of the row, as on the Madison's table. The
-        row is the Madison's, its bar the accent for the leader and
-        neutral for the rest (``team_rows.rider_bar``); the plate and the
-        name stand clear of the bar at their largest (``bar_lead``), and
+        row is the Madison's, with a bar in the accent for the leader and
+        none for the rest; every row's plate and name stand clear of the
+        leader's bar at their largest (``bar_lead``), and
         RIDER stands over them. ``playing`` is a score change's play, its
         frame now, and its scene, drawn over the same layout
         (``rider_play``); ``turn`` is the turn from the start list
@@ -2342,7 +2302,9 @@ class StandingsPage(Page):
         cols = lay.cols
         band_y = y + (lay.rh - lay.band_h) / 2
         band = QRectF(cols.name_x, band_y, area.right() - cols.name_x, lay.band_h)
-        bar = team_rows.rider_bar(1 if leader else 2, t.ACCENT)
+        # Only the leader's row has a bar; every name stands clear of it
+        # all the same, so the names hold still as the lead changes hands.
+        bar = t.ACCENT.name() if leader else None
         dpr = self.devicePixelRatioF()
         team_rows.paint_band(p, band, bar, u, slant=t.SLANT, texture=self.texture, dpr=dpr)
         name_rect = lay.name_rect.translated(0, y - lay.rows_top)

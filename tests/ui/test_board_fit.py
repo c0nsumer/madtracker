@@ -445,7 +445,7 @@ def test_three_left_center_the_third_card_under_the_two(qtbot, monkeypatch, size
     band = team_rows.paint_band
 
     def record(p, card, color, *args, **kwargs):
-        if color == team_rows.RIDER_BAR:
+        if color is None:
             cards.append(QRectF(card))
         return band(p, card, color, *args, **kwargs)
 

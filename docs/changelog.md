@@ -29,6 +29,7 @@ entry names the version shown in About.
 - Settings shows a small preview of the scoreboard texture beside its dropdown: a piece of a scoreboard row with the chosen pattern, in the accent color.
 - Settings refuses a texture file whose first shape fills its whole frame, such as a logo with a background rectangle, which would tile as a grid of blocks.
 - On the scoreboard's result, the rows below the podium have no color bar, so long names there are cut less often.
+- On the scoreboard, only the leader, the podium, and the rider just put out have a color bar. The start list, the other rows of the table, and the riders still in an Elimination have none, so long names there have more room.
 
 ## 1.1.5 (2026-Oct-30)
 

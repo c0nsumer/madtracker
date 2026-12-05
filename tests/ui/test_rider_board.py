@@ -122,8 +122,9 @@ PAGES = [("pre_race", start_list(12)), ("sprint_points", table(9))]
 @pytest.mark.parametrize(("layout", "data"), PAGES, ids=["start-list", "table"])
 def test_rider_rows_take_the_madison_row_shape(qtbot, monkeypatch, layout, data):
     """Each rider row is painted by the Madison's own band: a square left
-    end, a rounded right end, and the bar flush left with its right edge
-    at the board's slant, SWATCH_W wide at its foot, with the texture."""
+    end and a rounded right end. Only the table's leader has a bar, flush
+    left with its right edge at the board's slant, with the texture; every
+    other row is the plain row."""
     from madtracker.board import team_rows
     from madtracker.board import theme as t
 
@@ -133,45 +134,38 @@ def test_rider_rows_take_the_madison_row_shape(qtbot, monkeypatch, layout, data)
     u = page.u
     n = len(getattr(data, "roster", None) or data.rows)
     assert len(bands) == n
-    assert {b["slant"] for b in bands} == {t.SLANT}
-    assert all(b["texture"] is page.texture for b in bands)
     bands.clear()
     img = page.grab().toImage()
     assert len(bands) == n
-    bar = QColor(team_rows.RIDER_BAR)
-    for b in bands[1:]:
+    plain = bands if layout == "pre_race" else bands[1:]
+    assert {b["color"] for b in plain} == {None}
+    for b in plain:
         row = b["row"]
-        # The bar's foot and the square top-left corner are the bar.
-        foot = img.pixelColor(int(row.left() + team_rows.SWATCH_W * u / 2), int(row.bottom() - 3))
-        assert _close(foot, bar, 24), foot.name()
+        # The square top-left corner and the foot where a bar would stand are the row.
         corner = img.pixelColor(int(row.left() + 1), int(row.top() + 1))
-        assert _close(corner, bar, 24), corner.name()
-        # Past the bar's slanted edge at its foot, the fade, not the bar.
-        past = img.pixelColor(
-            int(row.left() + team_rows.SWATCH_W * u + 6 * u), int(row.bottom() - 3)
-        )
-        assert not _close(past, bar, 24)
+        assert _close(corner, t.ROW, 6), corner.name()
+        foot = img.pixelColor(int(row.left() + team_rows.SWATCH_W * u / 2), int(row.bottom() - 3))
+        assert _close(foot, t.ROW, 6), foot.name()
         # The rounded right end leaves the page's ground in its corner.
         right = img.pixelColor(int(row.right() - 1), int(row.top() + 1))
         assert _close(right, t.BG, 6), right.name()
+    if layout == "sprint_points":
+        lead = bands[0]
+        assert lead["color"] == t.ACCENT.name() and lead["slant"] == t.SLANT
+        assert lead["texture"] is page.texture
+        row = lead["row"]
+        foot = img.pixelColor(int(row.left() + team_rows.SWATCH_W * u / 2), int(row.bottom() - 3))
+        assert _close(foot, t.ACCENT, 24), foot.name()
+        past = img.pixelColor(
+            int(row.left() + team_rows.SWATCH_W * u + 6 * u), int(row.bottom() - 3)
+        )
+        assert not _close(past, t.ACCENT, 24)
 
 
-def test_rider_bar_is_the_accent_for_first_place_and_neutral_after(qapp):
-    from madtracker.board import team_rows
-    from madtracker.board import theme as t
-
-    accent = QColor("#3d8bff")
-    assert team_rows.RIDER_BAR == t.MUTED.name()
-    assert team_rows.rider_bar(1, accent) == accent.name()
-    assert team_rows.rider_bar(2, accent) == team_rows.RIDER_BAR
-    assert team_rows.rider_bar(12, accent) == team_rows.RIDER_BAR
-
-
-def test_the_leaders_bar_is_the_accent_and_the_rest_neutral(qtbot, monkeypatch):
-    """On the table the bar says rank: the leader's is the accent, as the
-    leader's place is, and every other rider's neutral. A start list has
-    no leader, so every bar is neutral."""
-    from madtracker.board import team_rows
+def test_only_the_leaders_row_has_a_bar(qtbot, monkeypatch):
+    """On the table the bar marks the leader, in the accent as the leader's
+    place is, riders tied for the lead each with one; every other row has
+    none. A start list has no leader, so no row has a bar."""
     from madtracker.board import theme as t
 
     bands = record_bands(monkeypatch)
@@ -179,7 +173,7 @@ def test_the_leaders_bar_is_the_accent_and_the_rest_neutral(qtbot, monkeypatch):
     data.rows[1].rank = 1
     w = render(qtbot, "sprint_points", data)
     accent = t.ACCENT.name()
-    assert [b["color"] for b in bands] == [accent, accent] + [team_rows.RIDER_BAR] * 7
+    assert [b["color"] for b in bands] == [accent, accent] + [None] * 7
     bands.clear()
     w.set_accent("#3d8bff")
     try:
@@ -189,7 +183,7 @@ def test_the_leaders_bar_is_the_accent_and_the_rest_neutral(qtbot, monkeypatch):
         w.set_accent(None)
     bands.clear()
     render(qtbot, "pre_race", start_list(9))
-    assert {b["color"] for b in bands} == {team_rows.RIDER_BAR}
+    assert {b["color"] for b in bands} == {None}
 
 
 @pytest.mark.parametrize("label", ["bibs_names", "names"])
@@ -198,9 +192,10 @@ def test_the_leaders_bar_is_the_accent_and_the_rest_neutral(qtbot, monkeypatch):
 def test_rider_names_plates_and_lap_chips_clear_the_bar(
     qtbot, drawn, monkeypatch, layout, n, label
 ):
-    """However tall the row, the plate, the name's capitals, and a lap
-    chip keep SLANT_AIR from the bar's slanted edge where it leans
-    nearest them, and every name stands inside its own row."""
+    """However tall the row, every plate, name, and lap chip stands inside
+    its own row. On the table every row's plate, name's capitals, and lap
+    chip keep SLANT_AIR from where the leader's bar leans nearest them,
+    barred or not, so the names stand in one column."""
     from madtracker.board import team_rows
     from madtracker.board import theme as t
 
@@ -214,6 +209,11 @@ def test_rider_names_plates_and_lap_chips_clear_the_bar(
     air = team_rows.SLANT_AIR * u - 0.01
     rows = [b["row"] for b in bands]
     assert rows
+    table_page = layout == "sprint_points"
+
+    def clear(row: QRectF, x: float, top: float) -> bool:
+        return swatch_air(row, x, top, u) >= air if table_page else x >= row.left()
+
     # The page's lap chips, not the top bar's group chip.
     page_chips = [c for c, device in chips if device is w.pages[layout]]
     entries = data.roster if layout == "pre_race" else data.rows
@@ -228,13 +228,16 @@ def test_rider_names_plates_and_lap_chips_clear_the_bar(
                 continue
             fm = QFontMetricsF(t.font(px, t.SEMI))
             top = r.center().y() + (fm.ascent() - fm.descent()) / 2 - fm.capHeight()
-            assert swatch_air(row, r.left(), top, u) >= air
+            assert clear(row, r.left(), top)
+            assert r.left() < row.right()
         for pl in [pl for pl in plates if row.contains(pl.center())]:
-            assert swatch_air(row, pl.left(), pl.top(), u) >= air
+            assert clear(row, pl.left(), pl.top())
             assert row.top() <= pl.top() and pl.bottom() <= row.bottom()
         for c in [c for c in page_chips if row.contains(c.center())]:
-            assert swatch_air(row, c.left(), c.top(), u) >= air
+            assert clear(row, c.left(), c.top())
             assert c.right() <= row.right()
+    if table_page:
+        assert len({round(r.left(), 3) for r, _px in shown}) == 1
     if label == "bibs_names":
         assert len(plates) == len(rows)
     if layout == "pre_race":
@@ -349,6 +352,45 @@ def test_the_rider_sizes_design_section_10_states_at_1080(qtbot, drawn):
 
 # Elimination and the result -------------------------------------------------
 
+# Invented riders, the second with a name long enough to set a list's size.
+WIDE_NAMES = [
+    "Ana Lee", "Maximiliana Vanderbilt-Rochester", "Ximena", "Dee Okonkwo", "Eli Brandvold",
+    "Fay Pell", "Gus Szymanowski", "Hal Haddad", "Ivy Fairweather", "Jo Ng", "Kai Lindqvist",
+    "Liv Delacroix-Moreau", "Max Mori", "Nia Calloway", "Oz Abernathy", "Pia Fox",
+]  # fmt: skip
+
+
+def wide_entry(i: int) -> P.Entry:
+    return P.Entry(
+        bibs=[str([7, 104, 12, 3, 88, 21, 9, 115][i % 8] + i // 8)], names=[WIDE_NAMES[i]]
+    )
+
+
+@pytest.mark.parametrize(("n", "px"), [(5, 85), (9, 45), (16, 45)])
+def test_the_start_list_names_have_the_room_a_bar_would_take(qtbot, drawn, n, px):
+    """A start list's rows have no bar, so a long name sets the list's
+    names at the size a plain list of rows gives them at 1080p."""
+    data = P.PreRace(header=START, roster=[wide_entry(i) for i in range(n)])
+    render(qtbot, "pre_race", data, size=(1920, 1080))
+    assert {s_px for s, _r, s_px, _c in drawn if s in WIDE_NAMES[:n]} == {px}
+
+
+@pytest.mark.parametrize(("left", "px"), [(10, 39), (4, 52)])
+def test_the_riders_still_in_have_the_room_a_bar_would_take(qtbot, drawn, left, px):
+    """The riders still in have no bar, so their names have its room: at
+    1080p ten left set their names at 39 px and four left at 52."""
+    field = [wide_entry(i) for i in range(12)]
+    data = P.Elimination(
+        header=ELIM,
+        remaining=field[12 - left :],
+        last_eliminated=field[11 - left],
+        eliminated=field[: 11 - left],
+    )
+    render(qtbot, "elimination", data, size=(1920, 1080))
+    names = {e.names[0] for e in data.remaining}
+    assert {s_px for s, _r, s_px, _c in drawn if s in names} == {px}
+
+
 ELIM = P.Header(title="Elimination", group="Cat 1/2", status="3 of 12 out")
 FINAL = P.Header(title="Scratch Race", group="Cat 1/2", status="Final")
 
@@ -408,9 +450,9 @@ def _row_data(layout: str, n: int, long: bool = False):
 @pytest.mark.parametrize("n", [1, 3, 4, 6, 8, 14])
 def test_elimination_rows_and_cards_take_the_row_shape(qtbot, monkeypatch, n):
     """The riders still in, as cards or as rows, and the last-out card are
-    each painted by the Madison's band: square left end, rounded right end,
-    the bar flush left at the board's slant, the fade and the texture. A
-    rider still in has the neutral bar: an elimination has no leader."""
+    each painted by the Madison's band: square left end, rounded right end.
+    A rider still in has no bar, since an elimination has no leader; the
+    last-out card's bar is the page's one bar."""
     from madtracker.board import team_rows
     from madtracker.board import theme as t
 
@@ -419,23 +461,16 @@ def test_elimination_rows_and_cards_take_the_row_shape(qtbot, monkeypatch, n):
     page = w.pages["elimination"]
     u = page.u
     assert len(bands) == n + 1
-    assert {b["slant"] for b in bands} == {t.SLANT}
-    assert all(b["texture"] is page.texture for b in bands)
-    assert [b["color"] for b in bands[:n]] == [team_rows.RIDER_BAR] * n
+    assert [b["color"] for b in bands] == [None] * n + [t.OUT.name()]
     bands.clear()
     page.fresh = False
     img = page.grab().toImage()
-    bar = QColor(team_rows.RIDER_BAR)
     for b in bands[:n]:
         row = b["row"]
-        foot = img.pixelColor(int(row.left() + team_rows.SWATCH_W * u / 2), int(row.bottom() - 3))
-        assert _close(foot, bar, 24), foot.name()
         corner = img.pixelColor(int(row.left() + 1), int(row.top() + 1))
-        assert _close(corner, bar, 24), corner.name()
-        past = img.pixelColor(
-            int(row.left() + team_rows.SWATCH_W * u + 6 * u), int(row.bottom() - 3)
-        )
-        assert not _close(past, bar, 24)
+        assert _close(corner, t.ROW, 6), corner.name()
+        foot = img.pixelColor(int(row.left() + team_rows.SWATCH_W * u / 2), int(row.bottom() - 3))
+        assert _close(foot, t.ROW, 6), foot.name()
         right = img.pixelColor(int(row.right() - 1), int(row.top() + 1))
         assert _close(right, t.BG, 6), right.name()
 
@@ -597,8 +632,8 @@ def test_the_result_and_elimination_names_clear_the_bar(
     """However tall the row or card, every plate, name, and lap chip on it
     keeps SLANT_AIR from the bar's slanted edge where it leans nearest,
     and stays inside it; a place stands left of its row, as on the table.
-    A result's row below the podium has no bar: its entry stands inside
-    the row's square left end."""
+    A row or card with no bar (a result's row below the podium, a rider
+    still in an elimination) keeps its entry inside its square left end."""
     from madtracker.board import team_rows
     from madtracker.board import theme as t
 
@@ -774,7 +809,8 @@ def test_a_points_race_sprint_slams_each_riders_points_in_order_then_reorders(
 
 def test_the_leaders_bar_moves_to_the_new_leader_once_the_totals_land(qtbot, drawn, monkeypatch):
     """The accent bar stays with the leader the stands see until the last
-    total lands, then rides up with the new leader as the rows reorder."""
+    total lands, then rides up with the new leader as the rows reorder.
+    It is the table's one bar throughout: every other row has none."""
     from madtracker.board import scorebug
     from madtracker.board import theme as t
 
@@ -789,6 +825,7 @@ def test_the_leaders_bar_moves_to_the_new_leader_once_the_totals_land(qtbot, dra
         shown = frame(w, clock, drawn, at)
         accent = [b["row"] for b in bands if b["color"] == t.ACCENT.name()]
         assert len(accent) == 1 and len(bands) == 9
+        assert sorted(b["color"] or "" for b in bands) == [""] * 8 + [t.ACCENT.name()]
         return next(i for i in range(9) if accent[0].contains(shown[name(i)][0].center()))
 
     assert leader(100) == 0
@@ -938,19 +975,35 @@ def bare(img: QImage) -> QImage:
     return out
 
 
-def test_no_place_is_in_the_accent_until_the_first_score_has_made_a_leader(qtbot, drawn):
+def test_no_place_is_in_the_accent_until_the_first_score_has_made_a_leader(
+    qtbot, drawn, monkeypatch
+):
     """The table comes in from the start list in start-list order, where the
-    first row's "1" leads nothing; the accent arrives with the reorder."""
+    first row's "1" leads nothing: no place is in the accent and no row
+    has a bar. The accent and the leader's bar arrive with the reorder."""
     from madtracker.board import scorebug
     from madtracker.board import theme as t
 
+    bands = record_bands(monkeypatch)
     w, clock, data = turning(qtbot)
     w.set_layout("sprint_points", data)
     rows_in = scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(9)
-    assert frame(w, clock, drawn, rows_in)["1"][2] == t.TEXT.name()
-    assert frame(w, clock, drawn, intro_end() + 100)["1"][2] == t.TEXT.name()
-    at = frame(w, clock, drawn, intro_end() + SETTLED)
+
+    def bars(at: float) -> list:
+        bands.clear()
+        shown = frame(w, clock, drawn, at)
+        return shown, [b["color"] for b in bands]
+
+    shown, colors = bars(rows_in)
+    assert shown["1"][2] == t.TEXT.name() and colors == [None] * 9
+    shown, colors = bars(intro_end() + 100)
+    assert shown["1"][2] == t.TEXT.name() and colors == [None] * 9
+    at, colors = bars(intro_end() + SETTLED)
     assert at["1"][2] == t.ACCENT.name() and at["2"][2] == t.TEXT.name()
+    assert colors.count(t.ACCENT.name()) == 1 and colors.count(None) == 8
+    # Rider 2 took five points, the most: the bar is on its row.
+    row = next(b["row"] for b in bands if b["color"] == t.ACCENT.name())
+    assert row.contains(at[name(2)][0].center())
     assert not w.pages["sprint_points"].scoring_now()
 
 
