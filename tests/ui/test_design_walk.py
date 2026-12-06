@@ -2846,6 +2846,239 @@ def test_a_lap_shows_on_the_card_as_a_chip(app, fmt):
     assert grid.card_for(eid).chip_text() == "−1 lap"
 
 
+def _settle():
+    from PySide6.QtWidgets import QApplication
+
+    for _ in range(3):
+        QApplication.processEvents()
+
+
+def _apart(card, width=None):
+    """Left to right: the name's start, the badge, the chip, the buttons; none over another."""
+    from madtracker.ui import style
+
+    chip, badge = card.chip_rect(width), card.badge_rect(width)
+    dots_left = card._dots_left(width)
+    if card.card.entry.color:
+        lead = style.MD + cards._line(cards.NAME_PT) + style.SM
+    else:
+        lead = card._name_left()
+    if chip is not None:
+        # The chip's one place: next to the lap buttons.
+        assert chip.right() + 1 + style.SM == dots_left
+        assert chip.left() > lead
+    if badge is not None:
+        assert badge.left() > lead
+        right = chip.left() if chip is not None else dots_left
+        assert badge.right() + 1 + style.SM == right
+    if width is None and card.laps:
+        assert card.lap_down.geometry().left() == dots_left
+
+
+def test_a_lap_chip_holds_its_place_as_a_place_is_clicked_and_recorded(app):
+    """The chip sits next to the lap buttons it belongs with; a place badge
+    is temporary and sits left of it, so a click for a place never slides
+    the chip, through a two-digit badge past the places too."""
+    from madtracker.ui import style
+
+    c = app
+    c.main.show()
+    select(c, POINTS)
+    grid = c.main.surface.cards
+    assert len(grid.cards) == 10
+    lap("12")(c)
+    _settle()
+    eid = c.live.roster.resolve("12")
+
+    def card():
+        return grid.card_for(eid)
+
+    assert card().badge_rect() is None
+    chip = card().chip_rect()
+    _apart(card())
+    # With no badge the name stops short of the chip.
+    assert card()._name_right() == chip.left() - style.SM
+    click("7", "12")(c)
+    assert card().badge_text() == "2"
+    assert card().chip_rect() == chip
+    badge = card().badge_rect()
+    assert badge.right() < chip.left()
+    # With a badge too the name stops short of the badge, left of the chip.
+    assert card()._name_right() == badge.left() - style.SM
+    _apart(card())
+    # Taken off, then clicked last: 10th, past the places, a gray two-digit pill.
+    click("12")(c)
+    click(*[b for b in B_RIDERS if b not in ("7", "12")], "12")(c)
+    assert card().badge_text() == "10" and card().card.past_awarded
+    assert card().toolTip() == cards.PAST_PLACES_TIP
+    assert card().chip_rect() == chip
+    _apart(card())
+    record(c)
+    _settle()
+    assert card().badge_rect() is None and not card().card.done
+    assert card().chip_rect() == chip
+
+
+def test_a_lap_taken_mid_sprint_moves_the_badge_and_never_the_chip(app):
+    """The badge is the one that gives way: a lap on a badged card puts the
+    chip in its place by the buttons and the badge left of it."""
+    from madtracker.ui import style
+
+    c = app
+    c.main.show()
+    select(c, POINTS)
+    click("4")(c)
+    _settle()
+    grid = c.main.surface.cards
+    eid = c.live.roster.resolve("4")
+    card = grid.card_for(eid)
+    assert card.chip_rect() is None
+    assert card.badge_rect().right() + 1 + style.SM == card._dots_left()
+    lap("4")(c)
+    _settle()
+    card = grid.card_for(eid)
+    assert card.badge_text() == "1"
+    _apart(card)
+    assert card.badge_rect().right() < card.chip_rect().left()
+
+
+def test_a_card_without_a_chip_gives_the_name_the_room_it_had(app):
+    """No chip: the name runs to the buttons, or to the badge while one shows."""
+    from madtracker.ui import style
+
+    c = app
+    c.main.show()
+    select(c, POINTS)
+    _settle()
+    grid = c.main.surface.cards
+    card = grid.card_for(c.live.roster.resolve("4"))
+    assert card.chip_rect() is None
+    assert card._name_right() == card._dots_left() - style.SM
+    click("4")(c)
+    card = grid.card_for(c.live.roster.resolve("4"))
+    assert card.chip_rect() is None
+    assert card.badge_rect().right() + 1 + style.SM == card._dots_left()
+    assert card._name_right() == card.badge_rect().left() - style.SM
+
+
+def test_a_team_cards_lap_chip_holds_its_place_as_a_place_is_clicked_and_recorded(app):
+    from madtracker.ui import style
+
+    c = app
+    c.main.show()
+    select(c, MADISON)
+    grid = c.main.surface.cards
+    lap("Blue")(c)
+    _settle()
+    eid = c.live.roster.resolve("Blue")
+
+    def card():
+        return grid.card_for(eid)
+
+    chip = card().chip_rect()
+    assert chip is not None and card().badge_rect() is None
+    assert card()._name_right() == chip.left() - style.SM
+    _apart(card())
+    click("Red", "Blue")(c)
+    assert card().badge_text() == "2"
+    assert card().chip_rect() == chip
+    assert card()._name_right() == card().badge_rect().left() - style.SM
+    _apart(card())
+    record(c)
+    _settle()
+    assert card().badge_rect() is None and card().chip_rect() == chip
+    # A team without a chip keeps the room it had.
+    red = grid.card_for(c.live.roster.resolve("Red"))
+    assert red.chip_rect() is None and red._name_right() == red._dots_left() - style.SM
+
+
+LONG_TEAM = "Stars and Stripes Racing"
+
+
+def grown_madison(c, teams: int) -> None:
+    """The walk's Madison grown to ``teams`` teams, the last one LONG_TEAM."""
+    from madtracker.control.formats import TEAM_COLORS
+
+    race_id = c.live.race_id
+    colors = list(TEAM_COLORS)
+    have = len(c.live.roster.ids)
+    for n in range(have, teams):
+        name = LONG_TEAM if n == teams - 1 else f"Squad {chr(ord('A') + n)}"
+        color = colors[n % len(colors)]
+        team = c.store.add_team(race_id, name, color=color, color_hex=TEAM_COLORS[color])
+        for k in range(2):
+            rider_id = c.store.add_rider(f"Rider{n:02d}{k}", f"Testname{n:02d}").rider_id
+            c.store.add_entry(c.event.event_id, rider_id, 100 + 2 * n + k, local_group="Group A")
+            c.store.add_race_entry(race_id, rider_id)
+            c.store.add_team_member(team.team_id, rider_id)
+    c.live.reload()
+    c.refresh()
+
+
+@pytest.mark.parametrize("teams", [12, 16, 24])
+@pytest.mark.parametrize("size", [(1366, 768), (1920, 1080)])
+def test_a_big_madisons_lap_chip_holds_its_place_through_two_digit_badges(
+    qapp, make_app, teams, size
+):
+    """A large Madison: a place past 9 is a pill, and it sits left of the chip as a circle does."""
+    from madtracker.ui.look import apply_look
+
+    apply_look(qapp)
+    c = make_app()
+    c.main.resize(*size)
+    c.main.show()
+    select(c, MADISON)
+    grown_madison(c, teams)
+    _settle()
+    grid = c.main.surface.cards
+    assert len(grid.cards) == teams
+    eid = c.live.roster.resolve(LONG_TEAM)
+    others = [t for t in c.live.roster.ids if t != eid]
+
+    def card():
+        return grid.card_for(eid)
+
+    lap(LONG_TEAM)(c)
+    _settle()
+    chip = card().chip_rect()
+    assert chip is not None and card().badge_rect() is None
+    for w in grid.cards:
+        _apart(w)
+    assert c.click(others[0])
+    assert c.click(eid)
+    assert card().badge_text() == "2"
+    assert card().chip_rect() == chip
+    _apart(card())
+    assert c.click(eid)
+    for t in others[1:11]:
+        assert c.click(t)
+    assert c.click(eid)
+    assert card().badge_text() == "12" and card().card.past_awarded
+    assert card().chip_rect() == chip
+    # Every card at the width the grid gives it, and at the narrowest it may.
+    for w in grid.cards:
+        _apart(w)
+        _apart(w, grid._want())
+    record(c)
+    _settle()
+    assert card().badge_rect() is None and card().chip_rect() == chip
+
+
+def test_chip_badge_and_buttons_stay_apart_at_the_narrowest_card_the_grid_gives(app):
+    """The grid never gives a card less than card_want_width; there the gray
+    two-digit badge, the chip, and the buttons still sit side by side."""
+    c = app
+    c.main.show()
+    select(c, POINTS)
+    lap("12")(c)
+    click(*[b for b in B_RIDERS if b != "12"], "12")(c)
+    _settle()
+    grid = c.main.surface.cards
+    card = grid.card_for(c.live.roster.resolve("12"))
+    assert card.badge_text() == "10" and card.card.past_awarded
+    _apart(card, grid._want())
+
+
 def test_a_chase_lap_before_the_finish_is_on_the_card_then_in_a_laps_column(app):
     from PySide6.QtCore import Qt
 

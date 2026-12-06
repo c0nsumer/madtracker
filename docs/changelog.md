@@ -41,6 +41,7 @@ entry names the version shown in About.
 - On the Points Race and Tempo Race scoreboard table, every other row is a lighter stripe, so a rider can follow their row from bib to total from across the track.
 - When a race's first sprint or lap is recorded, the scoreboard clears the start list, and the table comes in already in the order of the standings, every total at 0. The points then play down the list from the top, and the rows do not move afterward.
 - On the scoreboard, a rider's sprint points, laps, and penalty fade to their new figures as the chip drops onto the total, instead of changing after the new total appears. Only the total moves.
+- On a rider or team card, the lap chip ("+1 lap") stays in one place when the card is clicked for a place in a sprint, instead of sliding left to make room for the place badge.
 
 ## 1.1.5 (2026-Oct-30)
 
