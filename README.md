@@ -12,11 +12,11 @@ As the officials call each sprint, elimination, lap gained or lost, or finish, t
 
 MadTracker follows a clear order of operations: A venue's settings cascade to its events. Each event has a roster of riders and a program of races, and each race's field comes from that roster. Races are scored one at a time, and Multi-Race Standings combine results across races and events. Every format is scored with similar steps, so once you've scored one kind of race, the others are familiar.
 
-Each previously-scored race saves the rules it was scored under, and each event saves its riders' bibs and groups. So as riders change categories or the rules change, the history of what happened and how it was scored isn't lost.
+Each previously-scored race saves the rules it was scored under, and each event saves its riders' bibs and groups. So as riders change categories or the rules change, the history of what happened during past races and how it was scored isn't lost.
 
-Before the racing it exports the event's program, and afterward an archival results sheet, both as PDFs. Riders can be manually entered or imported riders from BikeReg-style exports, and it exports a CSV ready to upload to USA Cycling's results site.
+Before the racing begins the event's program, and afterward an archival results sheet, can be exported, both as PDFs. Rider roster is manually defined or importable from BikeReg-style exports. Results can be exported into a CSV ready to upload to USA Cycling's results site.
 
-MadTracker doesn't do timing; it's solely a scoring system. It needs no network connection and saves everything on the computer it runs on (with lots of backup options).
+MadTracker does no timing; it's solely a scoring system. It needs no network connection and saves everything on the computer it runs on (with lots of backup options).
 
 ## Screenshots
 
@@ -109,7 +109,7 @@ The scorer's help ships in the application and is also readable here:
 - [Multi-Race Standings](madtracker/help/multi-race-standings.md)
 - [Backups](madtracker/help/backups.md)
 
-The pages below are for officials or developers who want to check a rule, and for machines or individuals wanting to read the data file or work on the code. (Unlike this README and the in-app help, ***these*** are mostly AI written.)
+The pages below are for officials, developers, or machines who want to check a rule, read the data file, or work on the code. (Unlike this README and the in-app help, ***these*** are mostly AI written.)
 
 - [Scoring rules](docs/scoring-rules.md): the rule register, with the rulebook articles and the test that pins each rule.
 - [The data file](docs/data-file.md): the SQLite file, table by table, for reading it without the app.
@@ -144,7 +144,7 @@ The setup, test, and lint commands are in [Building](docs/building.md), along wi
 
 MadTracker is developed by Steve Vigneau ([nuxx.net](https://nuxx.net)), with Claude Code, an AI coding tool.
 
-This project would not have been possible without the partnership with Glenn OConner, the current scoring wizard at Mad Track Arena. An additional thank-you to Kevin Morrison, whose feedback on scoring methodology guided and polished MadTracker getting it ready for release.
+This project would not have been possible without the partnership with Glenn OConner, the current scoring wizard at Mad Track Arena. An additional thank-you to Kevin Morrison, whose feedback on scoring methodology guided and polished MadTracker getting it ready for initial release. Visual enhancements to the scoreboard originated with PR #1 contributed by @fredfhammer.
 
 It's built on these open-source components:
 
