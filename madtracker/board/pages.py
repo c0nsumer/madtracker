@@ -9,6 +9,7 @@ knows how standings are computed.
 import copy
 import math
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import NamedTuple
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
@@ -1604,6 +1605,25 @@ def ink_between(a: QColor, b: QColor, k: float) -> QColor:
     )
 
 
+def fade_figures(p: QPainter, k: float, pairs, figures) -> None:
+    """A row's figures ``k`` of the way from each pair's old value to its new one.
+
+    ``pairs`` are (old, new) in ``figures``' argument order, and
+    ``figures`` draws a row's figures, leaving out a 0 or None. Each
+    figure is drawn alone; one that does not change is drawn once, at
+    full strength, so it never dims through the fade.
+    """
+    blank = [None if isinstance(new, str) else 0 for _old, new in pairs]
+    for i, (old, new) in enumerate(pairs):
+        for value, share in ((old, 1 - k), (new, k)) if old != new else ((new, 1.0),):
+            if share <= 0:
+                continue
+            p.save()
+            p.setOpacity(p.opacity() * share)
+            figures(*blank[:i], value, *blank[i + 1 :])
+            p.restore()
+
+
 def row_key(row: StandingRow) -> Key:
     return tuple(row.entry.bibs)
 
@@ -1699,9 +1719,12 @@ class StandingsPage(Page):
     "+1 (+20)" mixes laps with points. The Madison page drops SPRINT PTS
     and opens each team's row with its block of color and name, then its
     riders' surnames; with MADISON_ROTATES it also turns to a color view
-    on a timer (``team_table``). With a clock, each score change plays on its rider's or team's TOTAL as a
-    chip, then the rows reorder (``team_play``, ``rider_play``); the
-    operator table and the results sheet keep every sprint. More than
+    on a timer (``team_table``). With a clock, each score change plays
+    on its rider's or team's TOTAL as a chip, then the rows reorder
+    (``team_play``, ``rider_play``), and a change with no new scoring
+    moves quietly, its figures crossfading as the rows slide
+    (``_quiet_for``); the operator table and the results sheet keep
+    every sprint. More than
     PAGE_ROWS rows (TEAM_PAGE_ROWS for teams) are shown a page at a time;
     ``advance`` turns the page, and a rotating Madison table turns its own
     pages with its rotation.
@@ -1745,6 +1768,7 @@ class StandingsPage(Page):
     def set_data(self, data, prev=None) -> None:
         now = self.now()
         self._settle(now)
+        shown = self.shown_page() if self.data is not None else None
         if self.data is None or getattr(self.data, "header", None) != getattr(data, "header", None):
             self.page = 0
         fresh = prev is None or self.data is None or self.data.header.race_id != data.header.race_id
@@ -1771,6 +1795,9 @@ class StandingsPage(Page):
             built = self._play_for(data, prev)
             if built is not None:
                 play, scene = built
+                if self._quiet_now(now):
+                    # The quiet move settles where it was going, and the scoring plays from there.
+                    self.stop_motion()
                 if self._held is None:
                     self._held = self.since()
                 self._scenes[id(play)] = scene
@@ -1784,8 +1811,22 @@ class StandingsPage(Page):
         # A redraw (the scorer staging the next sprint's places) leaves a
         # running sequence alone; any other quiet change stops it, so the
         # board never announces points that no longer stand.
-        if not self._redraw(data, prev):
-            self.stop_motion()
+        if self._redraw(data, prev):
+            return
+        # Mid-turn the stands have seen no table yet, so there is none to move from.
+        turning = self._turn is not None
+        self.stop_motion()
+        if fresh or turning or shown != self.shown_page():
+            return
+        # A change with no new scoring (an Undo, a correction) moves the table
+        # there in one quiet move, from the table the last payload settled on.
+        built = self._quiet_for(data, prev)
+        if built is not None:
+            play, scene = built
+            self._held = self.since()
+            self._scenes[id(play)] = scene
+            self._queue.push(play, now)
+            self._ticker.poke()
 
     def stop_motion(self) -> None:
         if self._held is not None:
@@ -1852,6 +1893,11 @@ class StandingsPage(Page):
             self._rotation_from = turn.release - rotation.resumed(self._held, self.per_page())
             self._held = None
 
+    def _quiet_now(self, now: float) -> bool:
+        """Whether a quiet play is moving."""
+        play = self._queue.playing(now) if self._turn is None else None
+        return play is not None and play.quiet
+
     def scoring_now(self) -> bool:
         """Whether the turn from the start list or a score change plays, or one waits to play."""
         if self.clock is None:
@@ -1900,6 +1946,60 @@ class StandingsPage(Page):
         goes straight to its new values, and one whose total did not
         change has no step. None when no step is left.
         """
+        olds, places, rows, shown_before, shown_after, page = self._orders(data, prev, page)
+        steps: list[Step] = []
+        for k in dict.fromkeys(tuple(k) for k in data.scored.keys):
+            row = rows.get(k)
+            if row is None or row.status or k not in shown_before:
+                continue
+            old = olds.get(k)
+            old_total, old_laps = (old.total, old.laps) if old is not None else (0, 0)
+            if row.total != old_total:
+                steps.append(Step(k, old_total, row.total, old_laps, row.laps))
+        if not steps:
+            return None
+        return self._built(data, steps, olds, places, shown_before, shown_after, page)
+
+    def _quiet_for(self, data: Standings, prev) -> tuple[Play, Scene] | None:
+        """The quiet play from ``prev``'s table to ``data``'s, on the page in view.
+
+        Only for the same race with the same entrants, each in the same
+        status, and the race neither decided nor reopened by the change:
+        an entrant leaving or coming back, and the race's status, show at once.
+        Each row in view whose figures changed has a step that crossfades
+        them. None when no figure in view and no row's place changed.
+        """
+        if not isinstance(prev, Standings) or prev.header.race_id != data.header.race_id:
+            return None
+        if prev.header.status != data.header.status and (
+            prev.header.status in DECIDED or data.header.status in DECIDED
+        ):
+            return None
+
+        def entrants(d: Standings) -> tuple:
+            return {row_key(r): r.status for r in d.rows}, {row_key(r) for r in d.off_track}
+
+        if entrants(prev) != entrants(data):
+            return None
+        olds, places, rows, shown_before, shown_after, page = self._orders(data, prev)
+        steps = []
+        for k in shown_before:
+            row, old = rows[k], olds[k]
+            figures = (row.total, row.laps, row.penalty, sprint_points(row))
+            if figures != (old.total, old.laps, old.penalty, sprint_points(old)):
+                steps.append(Step(k, old.total, row.total, old.laps, row.laps))
+        if not steps and shown_before == shown_after:
+            return None
+        return self._built(data, steps, olds, places, shown_before, shown_after, page, quiet=True)
+
+    def _orders(self, data: Standings, prev: Standings | PreRace, page: int | None = None):
+        """What a play from ``prev``'s table to ``data``'s reads, for the entrants on ``page``.
+
+        ``prev``'s rows and places by key, ``data``'s rows by key, the
+        rows on the page before and after, and the page (the one in view
+        unless given). The first score of a race plays from the start
+        list: every rider or team at 0, in start-list order.
+        """
         olds: dict[Key, StandingRow] = {}
         if isinstance(prev, PreRace):
             old_order = [tuple(e.bibs) for e in prev.roster]
@@ -1919,24 +2019,27 @@ class StandingsPage(Page):
         if page is None:
             page = self.shown_page()
         lo, hi = page * per_page, (page + 1) * per_page
-        shown_before, shown_after = before[lo:hi], new_order[lo:hi]
-        steps: list[Step] = []
-        for k in dict.fromkeys(tuple(k) for k in data.scored.keys):
-            row = rows.get(k)
-            if row is None or row.status or k not in shown_before:
-                continue
-            old = olds.get(k)
-            old_total, old_laps = (old.total, old.laps) if old is not None else (0, 0)
-            if row.total != old_total:
-                steps.append(Step(k, old_total, row.total, old_laps, row.laps))
-        if not steps:
-            return None
+        return olds, places, rows, before[lo:hi], new_order[lo:hi], page
+
+    @staticmethod
+    def _built(
+        data: Standings,
+        steps: list[Step],
+        olds: dict[Key, StandingRow],
+        places: dict[Key, str],
+        shown_before: list[Key],
+        shown_after: list[Key],
+        page: int,
+        quiet: bool = False,
+    ) -> tuple[Play, Scene]:
+        """The play of ``steps`` and its scene."""
         # Both orders hold every row drawn: a row that moves onto the page
         # in the reorder starts below it, and one that leaves ends below it.
         play = Play(
             steps=tuple(steps),
             before=(*shown_before, *(k for k in shown_after if k not in shown_before)),
             after=(*shown_after, *(k for k in shown_before if k not in shown_after)),
+            quiet=quiet,
         )
         penalties = {k: r.penalty for k, r in olds.items()}
         sprints = {k: sprint_points(r) for k, r in olds.items()}
@@ -2356,6 +2459,22 @@ class StandingsPage(Page):
         self.entry_line(
             p, name_rect, row.entry, lay.name_size, two_line_names=True, scale=lay.scale
         )
+        self.rider_figures(p, area, lay, y, row, sprints, laps, penalty, total)
+
+    def rider_figures(
+        self,
+        p: QPainter,
+        area: QRectF,
+        lay: RiderTable,
+        y: float,
+        row: StandingRow,
+        sprints: int,
+        laps: int,
+        penalty: int,
+        total: str | None,
+    ) -> None:
+        """A rider row's figures at ``y``, each left out when it is 0 or None."""
+        cols = lay.cols
         cell = QRectF(0, y, 0, lay.rh)
         pad = lay.pad
         # The sprint points so far, a plain number: a "+" here is the
@@ -2417,6 +2536,18 @@ class StandingsPage(Page):
             total = None if k in frame.chips else (row.status or total_text(shown))
             laps = frame.laps.get(k, row.laps)
             leader = row.rank == 1 if landed else k in scene.leaders
+            if play.quiet and k in steps:
+                # Only the figures that changed fade; the row itself never dims.
+                self.rider_row(p, area, lay, y, row, leader, 0, 0, 0, None)
+                pairs = (
+                    (scene.sprints.get(k, 0), sprint_points(row)),
+                    (steps[k].old_laps, steps[k].new_laps),
+                    (scene.penalties.get(k, 0), row.penalty),
+                    (total_text(steps[k].old), total_text(steps[k].new)),
+                )
+                figures = partial(self.rider_figures, p, area, lay, y, row)
+                fade_figures(p, frame.fade, pairs, figures)
+                continue
             self.rider_row(p, area, lay, y, row, leader, sprints, laps, penalty, total)
         if clip:
             p.restore()
@@ -2446,7 +2577,8 @@ class StandingsPage(Page):
         each ``w`` by ``h`` from ``x``; ``decided`` words them as ordinals.
         """
         rows = {row_key(r): r for r in scene.end.rows}
-        moved = reorder_progress(play, frame)
+        # A quiet play's places turn with its figures, whether or not a row moves.
+        moved = frame.fade if play.quiet else reorder_progress(play, frame)
         for slot in range(min(self.per_page(), len(play.before))):
             rect = QRectF(x, top + slot * pitch, w, h)
             after = rows.get(play.after[slot])
@@ -2584,6 +2716,19 @@ class StandingsPage(Page):
             p.setOpacity(p.opacity() * look.label)
             t.text(p, rect, name, f, t.team_ink(QColor(e.color)), CENTER)
             p.restore()
+        self.team_figures(p, lay, y, row, laps, penalty, total)
+
+    def team_figures(
+        self,
+        p: QPainter,
+        lay: TeamTable,
+        y: float,
+        row: StandingRow,
+        laps: int,
+        penalty: int,
+        total: str | None,
+    ) -> None:
+        """A team row's figures at ``y``, each left out when it is 0 or None."""
         cell = QRectF(0, y, 0, lay.rh)
         # A status row shows its status and no figures, laps included.
         if laps and not row.status:
@@ -2709,6 +2854,17 @@ class StandingsPage(Page):
             penalty = row.penalty if shown == row.total else scene.penalties.get(k, 0)
             total = None if k in frame.chips else (row.status or total_text(shown))
             laps = frame.laps.get(k, row.laps)
+            if play.quiet and k in steps:
+                # Only the figures that changed fade; the row itself never dims.
+                self.team_row(p, area, lay, y, look, row, labels.get(k), 0, 0, None)
+                pairs = (
+                    (steps[k].old_laps, steps[k].new_laps),
+                    (scene.penalties.get(k, 0), row.penalty),
+                    (total_text(steps[k].old), total_text(steps[k].new)),
+                )
+                figures = partial(self.team_figures, p, lay, y, row)
+                fade_figures(p, frame.fade, pairs, figures)
+                continue
             self.team_row(p, area, lay, y, look, row, labels.get(k), laps, penalty, total)
         if clip:
             p.restore()

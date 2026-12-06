@@ -846,6 +846,7 @@ def test_a_tempo_race_chip_reads_plus_one(qtbot, drawn, monkeypatch):
 
 
 def test_a_points_race_lap_and_penalty_slam_and_corrections_stay_quiet(qtbot, drawn, monkeypatch):
+    from madtracker.board import scorebug
     from madtracker.board import theme as t
 
     chips = record_score_chips(monkeypatch)
@@ -866,7 +867,8 @@ def test_a_points_race_lap_and_penalty_slam_and_corrections_stay_quiet(qtbot, dr
     at = frame(w, clock, drawn, clock.now() + 100)
     assert [c[:3] for c in chips] == [("−5", t.OUT.name(), t.TEXT.name())]
     assert "53" not in at
-    # A redraw leaves the play running; a correction stops it and settles.
+    # A redraw leaves the play running; a correction stops it and moves
+    # quietly to the figures that stand, with no chip.
     w.set_layout("sprint_points", replace(penalized, scored=None))
     assert page.scoring_now()
     lowered = copy.deepcopy(penalized)
@@ -875,9 +877,11 @@ def test_a_points_race_lap_and_penalty_slam_and_corrections_stay_quiet(qtbot, dr
     lowered.scored = None
     chips.clear()
     w.set_layout("sprint_points", lowered)
-    at = frame(w, clock, drawn, clock.now() + 100)
+    frame(w, clock, drawn, clock.now() + 100)
+    assert page.scoring_now() and not chips
+    at = frame(w, clock, drawn, clock.now() + scorebug.REORDER_MS)
     assert not page.scoring_now() and not chips
-    assert "−2" in at and "56" in at
+    assert "−2" in at and "56" in at and "53" not in at
 
 
 def test_sprint_pts_updates_as_the_total_rises_in(qtbot, drawn):
@@ -935,6 +939,36 @@ def test_a_sprint_plays_on_the_table_alone_clocked_or_at_rest(qtbot, drawn, monk
     drawn.clear()
     rest.grab()
     assert not chips and "61" in strings(drawn) and "+5" not in strings(drawn)
+
+
+def test_a_points_race_undo_slides_the_rows_back_and_crossfades_the_figures(
+    qtbot, drawn, monkeypatch
+):
+    from madtracker.board import scorebug
+
+    chips = record_score_chips(monkeypatch)
+    looks = record_looks(monkeypatch)
+    prev = table(9)
+    data = scored(prev, {2: 5, 4: 3}, status="After Sprint 3 of 8")
+    w, clock = playing(qtbot, prev)
+    page = w.pages["sprint_points"]
+    w.set_layout("sprint_points", data)
+    start = SETTLED
+    was = frame(w, clock, drawn, start)[name(2)][0].center().y()
+    w.set_layout("sprint_points", copy.deepcopy(prev))
+    chips.clear()
+    looks.clear()
+    mid = frame(w, clock, drawn, start + scorebug.REORDER_MS / 2)[name(2)][0].center().y()
+    assert page.scoring_now() and not chips
+    seen = {s: op for s, op, _dx in looks}
+    # Rider 2's 61 fades to 56, and rider 4's 55 to 52.
+    assert all(0 < seen[s] < 1 for s in ("61", "56", "55", "52"))
+    at = frame(w, clock, drawn, start + scorebug.REORDER_MS + 10)
+    assert was < mid < at[name(2)][0].center().y()
+    assert order(at, list(range(9))) == list(range(9))
+    assert not page.scoring_now() and not chips
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(prev))
+    assert w.grab().toImage() == fresh.grab().toImage()
 
 
 # The start list turning into the table ---------------------------------------

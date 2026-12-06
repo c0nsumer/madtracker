@@ -34,6 +34,7 @@ entry names the version shown in About.
 - The Madison table shows each rider's bib plate before the surname with **Bibs and Names**, as the start list does. When two riders in the race share a surname, each shows a first initial ("A. Lee"). A thin line separates a team's two riders, and with few teams the two riders stand one above the other.
 - The Madison table's totals are larger with few teams (at 1080p, 190 px for one to three teams), and a long surname shrinks alone instead of making the totals and the other names smaller.
 - The Madison table stays on the riders' names instead of turning to the team's color and name every few seconds. With more than eight teams it turns its pages every 6 seconds, and a Provisional or Final table holds still.
+- After an Undo or a correction, the scoreboard's totals fade to the figures that stand while the rows slide back to their places, instead of changing all at once. No chip plays, and nothing on the board says a correction was made.
 
 ## 1.1.5 (2026-Oct-30)
 

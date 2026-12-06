@@ -1987,17 +1987,155 @@ def test_a_race_coming_back_to_the_board_shows_its_table_without_a_turn(qtbot, d
     assert not w.pages["madison"].scoring_now()
 
 
-def test_an_undo_mid_sequence_shows_the_current_table_at_once(qtbot, drawn):
+def fades(looks) -> dict[str, float]:
+    """Each string's faintest painter opacity, so a bib plate's digits never hide a total's."""
+    seen: dict[str, float] = {}
+    for s, op, _dx in looks:
+        seen[s] = min(op, seen.get(s, op))
+    return seen
+
+
+def at_rest_as(qtbot, w, data) -> bool:
+    """Whether ``w`` looks pixel for pixel as a fresh board fed ``data`` alone."""
+    fresh = render(qtbot, "madison", data)
+    return w.grab().toImage() == fresh.grab().toImage()
+
+
+def after_a_sprint(qtbot, drawn):
+    """A clocked board that has played Red's 5 and Orange's 3, Orange passing Blue, to rest.
+
+    Also the table before the sprint, which an Undo of it sends again.
+    """
+    prev = standings(5)
+    prev.rows[1].total = 12
+    data = scored(prev, {"Red": 5, "Orange": 3}, status="After Sprint 3 of 4")
+    w, clock = playing(qtbot, prev)
+    w.set_layout("madison", data)
+    frame(w, clock, drawn, SETTLED)
+    return w, clock, prev
+
+
+def test_an_undo_slides_the_rows_back_and_crossfades_the_totals(qtbot, drawn, monkeypatch):
+    from madtracker.board import scorebug
+
+    chips = record_chips(monkeypatch)
+    looks = record_looks(monkeypatch)
+    w, clock, prev = after_a_sprint(qtbot, drawn)
+    page = w.pages["madison"]
+    start = clock.now()
+    was = frame(w, clock, drawn, start)["Kowalczyk"][0].center().y()
+    w.set_layout("madison", copy.deepcopy(prev))
+    chips.clear()
+    looks.clear()
+    at = frame(w, clock, drawn, start + scorebug.REORDER_MS / 2)
+    mid = at["Kowalczyk"][0].center().y()
+    assert page.scoring_now() and not chips
+    # Each changed total fades from the figure on screen to the one that
+    # stands; Yellow's 6 does not change and never dims.
+    seen = fades(looks)
+    assert all(0 < seen[s] < 1 for s in ("33", "28", "14", "11"))
+    assert seen["6"] == 1.0
+    at = frame(w, clock, drawn, start + scorebug.REORDER_MS + 10)
+    assert was < mid < at["Kowalczyk"][0].center().y()
+    assert order(at, RIDERS) == ["Okafor", "Delgado", "Kowalczyk", "Whitfield", "Ferreira"]
+    assert not page.scoring_now() and not chips
+    assert at_rest_as(qtbot, w, copy.deepcopy(prev))
+
+
+def test_an_undo_mid_sequence_stops_the_play_and_moves_from_where_it_was_going(
+    qtbot, drawn, monkeypatch
+):
+    """The board never goes on announcing points that no longer stand: the
+    play stops, and the table moves quietly from the one it was playing to."""
+    from madtracker.board import scorebug
+
+    chips = record_chips(monkeypatch)
+    looks = record_looks(monkeypatch)
     prev = standings(5)
     data = scored(prev, {"Red": 5, "Orange": 3})
     w, clock = playing(qtbot, prev)
+    page = w.pages["madison"]
     w.set_layout("madison", data)
     frame(w, clock, drawn, 500)
     w.set_layout("madison", quiet(standings(5)))
-    at = frame(w, clock, drawn, 600)
-    assert "+5" not in at and "+3" not in at
+    chips.clear()
+    looks.clear()
+    frame(w, clock, drawn, 500 + scorebug.REORDER_MS / 2)
+    assert page.scoring_now() and not chips
+    seen = fades(looks)
+    assert 0 < seen["33"] < 1 and 0 < seen["28"] < 1
+    at = frame(w, clock, drawn, 500 + scorebug.REORDER_MS + 10)
     assert {"28", "17", "11", "6", "−14"} <= set(at) and "33" not in at
-    assert not w.pages["madison"].scoring_now()
+    assert not page.scoring_now()
+    frame(w, clock, drawn, SETTLED)
+    assert not chips
+    assert at_rest_as(qtbot, w, quiet(standings(5)))
+
+
+def test_a_second_undo_mid_move_moves_on_from_where_the_first_was_going(qtbot, drawn, monkeypatch):
+    from madtracker.board import scorebug
+
+    looks = record_looks(monkeypatch)
+    w, clock, prev = after_a_sprint(qtbot, drawn)
+    page = w.pages["madison"]
+    start = clock.now()
+    w.set_layout("madison", copy.deepcopy(prev))
+    frame(w, clock, drawn, start + scorebug.REORDER_MS / 2)
+    earlier = copy.deepcopy(prev)
+    earlier.rows[0].total = 20
+    w.set_layout("madison", earlier)
+    looks.clear()
+    frame(w, clock, drawn, start + scorebug.REORDER_MS)
+    # From the first move's end, 28, and never from the 33 it left.
+    seen = fades(looks)
+    assert 0 < seen["28"] < 1 and 0 < seen["20"] < 1 and "33" not in seen
+    assert page.scoring_now()
+    frame(w, clock, drawn, start + 2 * scorebug.REORDER_MS)
+    assert not page.scoring_now()
+    assert at_rest_as(qtbot, w, earlier)
+
+
+def test_new_scoring_mid_move_settles_it_and_plays(qtbot, drawn, monkeypatch):
+    from madtracker.board import scorebug
+
+    chips = record_chips(monkeypatch)
+    w, clock, prev = after_a_sprint(qtbot, drawn)
+    start = clock.now()
+    w.set_layout("madison", copy.deepcopy(prev))
+    frame(w, clock, drawn, start + scorebug.REORDER_MS / 2)
+    chips.clear()
+    w.set_layout("madison", scored(prev, {"Yellow": 2}))
+    at = frame(w, clock, drawn, start + scorebug.REORDER_MS / 2 + 100)
+    assert [s for s, *_ in chips] == ["+2"]
+    # The table it plays on is the one the move was going to.
+    assert {"28", "12", "11"} <= set(at) and "33" not in at
+
+
+def test_a_team_coming_back_on_an_undo_shows_at_once(qtbot, drawn, monkeypatch):
+    """An entrant leaving or returning changes the rows themselves, so the
+    table shows its new rows at once, as it does with no clock."""
+    looks = record_looks(monkeypatch)
+    w, clock, prev = after_a_sprint(qtbot, drawn)
+    page = w.pages["madison"]
+    gone = without_last(scored(prev, {"Red": 5, "Orange": 3}, status="After Sprint 3 of 4"))
+    w.set_layout("madison", quiet(gone))
+    frame(w, clock, drawn, clock.now() + 2000)
+    w.set_layout("madison", copy.deepcopy(prev))
+    looks.clear()
+    frame(w, clock, drawn, clock.now() + 10)
+    assert not page.scoring_now()
+    assert {op for _s, op, _dx in looks} == {1.0}
+    assert at_rest_as(qtbot, w, copy.deepcopy(prev))
+
+
+def test_a_headless_undo_leaves_nothing_to_move(qtbot, drawn):
+    prev = standings(5)
+    w = render(qtbot, "madison", prev)
+    w.set_layout("madison", scored(prev, {"Red": 5, "Orange": 13}))
+    w.set_layout("madison", quiet(standings(5)))
+    page = w.pages["madison"]
+    assert not page.scoring_now() and page._queue.playing(0.0) is None
+    assert at_rest_as(qtbot, w, quiet(standings(5)))
 
 
 def test_a_redraw_mid_sequence_leaves_it_playing(qtbot, drawn):

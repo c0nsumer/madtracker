@@ -3,8 +3,10 @@
 A play is one sprint's score changes. Each rider's or team's points slam
 onto its total, hold, and the new total rises in; a sprint plays one at
 a time in sprint order, and the rows reorder only after the last total
-has landed. This module is timing only, with no painting, so the rules are
-tested without a display.
+has landed. A quiet play is a change with no new scoring to play (an
+Undo, a correction): its figures crossfade to the ones that stand while
+the rows slide, all in one REORDER_MS move with no chip. This module is
+timing only, with no painting, so the rules are tested without a display.
 """
 
 from __future__ import annotations
@@ -71,6 +73,8 @@ class Play:
     # Row order (keys top to bottom) before and after the play.
     before: tuple[Key, ...]
     after: tuple[Key, ...]
+    # No chips: every step's figures crossfade as the rows slide, from the start.
+    quiet: bool = False
 
 
 @dataclass(frozen=True)
@@ -82,6 +86,8 @@ class Frame:
     chips: dict[Key, float]
     # Fractional row index per key.
     rows: dict[Key, float]
+    # How far a quiet play's figures have crossfaded from old to new, 0..1.
+    fade: float = 1.0
 
 
 def intro_ms(rows: int) -> float:
@@ -104,10 +110,14 @@ def _reorder_at(play: Play) -> float:
 
 
 def duration(play: Play) -> float:
+    if play.quiet:
+        return REORDER_MS
     return _reorder_at(play) + (REORDER_MS if play.before != play.after else 0)
 
 
 def _frame_at(play: Play, t: float) -> Frame:
+    if play.quiet:
+        return _quiet_frame_at(play, t)
     totals: dict[Key, int] = {}
     laps: dict[Key, int] = {}
     chips: dict[Key, float] = {}
@@ -122,6 +132,19 @@ def _frame_at(play: Play, t: float) -> Frame:
     after = {key: i for i, key in enumerate(play.after)}
     rows = {key: i + (after.get(key, i) - i) * k for i, key in enumerate(play.before)}
     return Frame(totals, laps, chips, rows)
+
+
+def _quiet_frame_at(play: Play, t: float) -> Frame:
+    """A quiet play's frame: the new figures, faded in as far as the rows have slid.
+
+    The fade and the slide share the reorder's ease, so they read as one move.
+    """
+    k = ease_out(phase(t, 0, REORDER_MS))
+    totals = {s.key: s.new for s in play.steps}
+    laps = {s.key: s.new_laps for s in play.steps}
+    after = {key: i for i, key in enumerate(play.after)}
+    rows = {key: i + (after.get(key, i) - i) * k for i, key in enumerate(play.before)}
+    return Frame(totals, laps, {}, rows, k)
 
 
 class ScoreQueue:
