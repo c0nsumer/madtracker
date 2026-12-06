@@ -18,6 +18,11 @@ from madtracker.ui.look import available_families
 BG = QColor("#0b0d11")
 BAR = QColor("#12151b")
 ROW = QColor("#151920")
+# Every other row of the rider table: stripes a far seat follows from a
+# rider's bib to their total across the wide row. Light enough to read as
+# stripes at 40 m, and dark enough that white keeps 7:1 on it and the
+# gain and loss colors 4.5:1.
+ROW_STRIPE = QColor("#313845")
 CARD = QColor("#181c24")
 RULE = QColor("#262c36")
 TEXT = QColor("#f4f6f9")

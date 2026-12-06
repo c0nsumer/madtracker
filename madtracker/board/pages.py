@@ -2195,6 +2195,21 @@ def reorder_progress(play: Play, frame: Frame) -> float:
     return 0.0
 
 
+def row_stripe(play: Play, key: Key, at: float) -> float:
+    """The tone of ``key``'s band at slot ``at``: 0 for ROW, 1 for ROW_STRIPE.
+
+    The stripe belongs to the slot on the page, odd slots light, so a
+    row that lands takes its new slot's tone. A sliding row's tone moves
+    from its old slot's to its new one's as far as it has slid, so
+    neither end of the slide flashes.
+    """
+    i, j = play.before.index(key), play.after.index(key)
+    if i == j:
+        return i % 2
+    k = min(1.0, max(0.0, (at - i) / (j - i)))
+    return i % 2 + (j % 2 - i % 2) * k
+
+
 class StandingsPage(Page):
     """Points race, madison and tempo standings: place, who, sprint points, laps, total.
 
@@ -2730,8 +2745,9 @@ class StandingsPage(Page):
             )
             total = row.status or total_text(row.total)
             leader = row.rank == 1
+            sprints = sprint_points(row)
             self.rider_row(
-                p, area, lay, y, row, leader, sprint_points(row), row.laps, row.penalty, total
+                p, area, lay, y, row, leader, sprints, row.laps, row.penalty, total, i % 2
             )
 
     def rider_headings(self, p: QPainter, area: QRectF, lay: RiderTable) -> None:
@@ -2782,7 +2798,7 @@ class StandingsPage(Page):
                 place_rect = QRectF(area.x(), y, lay.cols.rank_w, lay.rh)
                 t.text(p, place_rect, r.place, lay.place_f, place_ink(r.place, r.leader))
                 self.rider_row(
-                    p, area, lay, y, r.row, r.leader, r.sprints, r.laps, r.penalty, r.total
+                    p, area, lay, y, r.row, r.leader, r.sprints, r.laps, r.penalty, r.total, i % 2
                 )
                 p.restore()
 
@@ -2924,6 +2940,7 @@ class StandingsPage(Page):
         laps: int,
         penalty: int,
         total: str | None,
+        stripe: float = 0.0,
     ) -> None:
         """One rider's row at ``y``: band, plate and name, and figures.
 
@@ -2931,7 +2948,8 @@ class StandingsPage(Page):
         view, which a score change holds at their old values until its new
         total rises in; ``total`` is None while the change plays on the
         cell, which then draws it (``total_change``). ``leader`` gives the
-        bar the accent.
+        bar the accent. ``stripe`` is the band's tone, 0 for ROW and 1
+        for ROW_STRIPE (``row_stripe``).
         """
         u = self.u
         cols = lay.cols
@@ -2941,7 +2959,10 @@ class StandingsPage(Page):
         # all the same, so the names hold still as the lead changes hands.
         bar = t.ACCENT.name() if leader else None
         dpr = self.devicePixelRatioF()
-        team_rows.paint_band(p, band, bar, u, slant=t.SLANT, texture=self.texture, dpr=dpr)
+        tone = ink_between(t.ROW, t.ROW_STRIPE, stripe)
+        team_rows.paint_band(
+            p, band, bar, u, slant=t.SLANT, texture=self.texture, dpr=dpr, base=tone
+        )
         name_rect = lay.name_rect.translated(0, y - lay.rows_top)
         self.entry_line(
             p, name_rect, row.entry, lay.name_size, two_line_names=True, scale=lay.scale
@@ -3023,9 +3044,10 @@ class StandingsPage(Page):
             total = None if k in frame.chips else (row.status or total_text(shown))
             laps = frame.laps.get(k, row.laps)
             leader = row.rank == 1 if landed else k in scene.leaders
+            stripe = row_stripe(play, k, frame.rows[k])
             if play.quiet and k in steps:
                 # Only the figures that changed fade; the row itself never dims.
-                self.rider_row(p, area, lay, y, row, leader, 0, 0, 0, None)
+                self.rider_row(p, area, lay, y, row, leader, 0, 0, 0, None, stripe)
                 pairs = (
                     (scene.sprints.get(k, 0), sprint_points(row)),
                     (steps[k].old_laps, steps[k].new_laps),
@@ -3035,7 +3057,7 @@ class StandingsPage(Page):
                 figures = partial(self.rider_figures, p, area, lay, y, row)
                 fade_figures(p, frame.fade, pairs, figures)
                 continue
-            self.rider_row(p, area, lay, y, row, leader, sprints, laps, penalty, total)
+            self.rider_row(p, area, lay, y, row, leader, sprints, laps, penalty, total, stripe)
         if clip:
             p.restore()
         x, w = area.x(), lay.cols.rank_w

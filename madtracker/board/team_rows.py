@@ -528,6 +528,7 @@ def paint_band(
     texture: tx.Texture | None = None,
     dpr: float = 1.0,
     swatch: float | None = None,
+    base: QColor | None = None,
 ) -> None:
     """A row: the band, the solid swatch, and the color past it.
 
@@ -550,12 +551,13 @@ def paint_band(
     share of its strength, and on the solid color one tone darker; it is
     fixed to the row's top left, so a sweep reveals it and never moves
     it. ``dpr`` is the display's pixel ratio, so it draws pixel for pixel.
+    ``base`` is the band's own tone, ROW when None.
     """
     shape = band_shape(row, u)
     sweep = min(1.0, max(0.0, sweep))
     p.save()
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(t.ROW)
+    p.setBrush(t.ROW if base is None else base)
     p.drawPath(shape)
     if color:
         c = QColor(color)

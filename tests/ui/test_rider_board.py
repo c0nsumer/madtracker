@@ -142,11 +142,13 @@ def test_rider_rows_take_the_madison_row_shape(qtbot, monkeypatch, layout, data)
     assert {b["color"] for b in plain} == {None}
     for b in plain:
         row = b["row"]
+        # The table's stripes give a row its own tone; the start list's rows are all ROW.
+        tone = b.get("base") or t.ROW
         # The square top-left corner and the foot where a bar would stand are the row.
         corner = img.pixelColor(int(row.left() + 1), int(row.top() + 1))
-        assert _close(corner, t.ROW, 6), corner.name()
+        assert _close(corner, tone, 6), corner.name()
         foot = img.pixelColor(int(row.left() + team_rows.SWATCH_W * u / 2), int(row.bottom() - 3))
-        assert _close(foot, t.ROW, 6), foot.name()
+        assert _close(foot, tone, 6), foot.name()
         # The rounded right end leaves the page's ground in its corner.
         right = img.pixelColor(int(row.right() - 1), int(row.top() + 1))
         assert _close(right, t.BG, 6), right.name()
@@ -1546,3 +1548,129 @@ def test_the_bells_news_still_lasts_its_five_seconds_from_the_entry(qtbot, drawn
     drawn.clear()
     w.grab()
     assert "LAST OUT" in strings(drawn) and not page.moving_now()
+
+
+# Stripes on the rider table ---------------------------------------------------
+
+
+def band_tone(img: QImage, band: QRectF) -> str:
+    """A band's own tone, sampled across its middle between the name and the figures."""
+    return img.pixelColor(int(band.left() + band.width() / 2), int(band.center().y())).name()
+
+
+@pytest.mark.parametrize("n", [5, 9, 16])
+def test_every_other_row_of_the_rider_table_is_the_lighter_stripe(qtbot, drawn, monkeypatch, n):
+    """The 1st, 3rd, 5th rows stand on the row tone and the 2nd, 4th, 6th
+    on the lighter stripe, so a far seat follows a row from bib to total."""
+    from madtracker.board import theme as t
+
+    bands = record_bands(monkeypatch)
+    w = render(qtbot, "sprint_points", table(n, laps=1, penalty=-2))
+    bands.clear()
+    img = w.pages["sprint_points"].grab().toImage()
+    assert len(bands) == n
+    # The leader's fade lies over its band's middle, so its tone is read as given.
+    assert bands[0]["base"] == t.ROW
+    tones = [band_tone(img, b["row"]) for b in bands[1:]]
+    assert tones == [(t.ROW_STRIPE if i % 2 else t.ROW).name() for i in range(1, n)]
+
+
+def test_the_stripe_follows_the_slot_so_a_reordered_table_rests_as_a_fresh_one(
+    qtbot, drawn, monkeypatch
+):
+    """A row takes the tone of the slot it lands in: rider 3 starts on a
+    light slot and rests on the top's base tone, and the table at rest is
+    the board a fresh feed draws."""
+    from madtracker.board import theme as t
+
+    bands = record_bands(monkeypatch)
+    prev = table(9)
+    # Rider 3 (54) takes the lead with 7.
+    data = scored(prev, {3: 7}, status="After Sprint 3 of 8")
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", data)
+    at = frame(w, clock, drawn, SETTLED)
+    assert order(at, list(range(9))) == [3, 0, 1, 2, 4, 5, 6, 7, 8]
+    assert not w.pages["sprint_points"].scoring_now()
+    bands.clear()
+    img = w.pages["sprint_points"].grab().toImage()
+    assert bands[0]["base"] == t.ROW
+    tones = [band_tone(img, b["row"]) for b in bands[1:]]
+    assert tones == [(t.ROW_STRIPE if i % 2 else t.ROW).name() for i in range(1, 9)]
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+
+def test_a_sliding_rows_tone_is_between_its_two_slots_tones(qtbot, drawn, monkeypatch):
+    """Halfway through the slide, a row going from a light slot to a base
+    one is drawn on a tone between the two, so neither end flashes."""
+    from madtracker.board import scorebug
+    from madtracker.board import theme as t
+
+    bands = record_bands(monkeypatch)
+    prev = table(9)
+    data = scored(prev, {3: 7}, status="After Sprint 3 of 8")
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", data)
+    land = scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+    bands.clear()
+    at = frame(w, clock, drawn, land + scorebug.REORDER_MS / 2)
+    y = at[name(3)][0].center().y()
+    moving = min(bands, key=lambda b: abs(b["row"].center().y() - y))
+    tone = moving["base"]
+    lo, hi = t.ROW.lightnessF(), t.ROW_STRIPE.lightnessF()
+    assert lo < tone.lightnessF() < hi
+    # A row that keeps its slot keeps its tone.
+    still = next(b for b in bands if abs(b["row"].center().y() - at[name(5)][0].center().y()) < 1)
+    assert still["base"] == t.ROW_STRIPE
+
+
+def test_each_page_of_a_paged_rider_table_starts_on_the_base_tone(qtbot, drawn, monkeypatch):
+    from madtracker.board import theme as t
+
+    w = render(qtbot, "sprint_points", table(24))
+    page = w.pages["sprint_points"]
+    assert page.page_count() == 2
+    page.advance()
+    bands = record_bands(monkeypatch)
+    img = page.grab().toImage()
+    per = page.per_page()
+    assert len(bands) == per and per % 2 == 0
+    tones = [band_tone(img, b["row"]) for b in bands]
+    assert tones == [(t.ROW_STRIPE if i % 2 else t.ROW).name() for i in range(per)]
+
+
+def test_the_madison_tables_rows_take_no_stripe(qtbot, drawn, monkeypatch):
+    """A team's row carries its color's tint, so the stripe's tone never
+    reaches the Madison table: a board with a loud stripe draws it the same."""
+    from madtracker.board import theme as t
+    from madtracker.control import formats
+
+    rows = [
+        P.StandingRow(
+            rank=i + 1,
+            entry=P.Entry(
+                bibs=[str(i + 1), str(i + 41)],
+                names=[name(i), name(i + 6)],
+                team=c,
+                color=formats.TEAM_COLORS[c],
+            ),
+            sprints=[6 - i, None],
+            total=30 - 4 * i,
+        )
+        for i, c in enumerate(list(formats.TEAM_COLORS)[:6])
+    ]
+    data = P.Standings(header=RUNNING, sprint_count=8, rows=rows)
+    plain = render(qtbot, "madison", data).grab().toImage()
+    monkeypatch.setattr(t, "ROW_STRIPE", QColor("#ff00ff"), raising=False)
+    assert render(qtbot, "madison", copy.deepcopy(data)).grab().toImage() == plain
+
+
+def test_the_stripe_keeps_the_figures_readable():
+    """White, the gain green, and the loss red keep their floors on the lighter stripe."""
+    from madtracker.board import theme as t
+
+    assert t.contrast(t.TEXT, t.ROW_STRIPE) >= 7
+    assert t.contrast(t.GAIN, t.ROW_STRIPE) >= 4.5
+    assert t.contrast(t.LOSS, t.ROW_STRIPE) >= 4.5
+    assert t.contrast(t.ROW_STRIPE, t.ROW) > 1.4

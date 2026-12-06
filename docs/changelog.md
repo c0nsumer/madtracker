@@ -38,6 +38,7 @@ entry names the version shown in About.
 - Each Madison row on the scoreboard carries a dark tint of the team's color from its block all the way to the total, on the start list and the table, so the total reads as the team's. A dark color such as Black or Brown has its light outline around the whole row.
 - On the scoreboard, a sprint's chips come in about a third of a second apart instead of one after another, so a four-place sprint's rows are in their new order in about 2.6 seconds.
 - When a rider is put out of an Elimination, the scoreboard moves their row or card from the riders still racing to the red Eliminated card. The other riders close the gap, and the count of riders remaining changes as the card lands.
+- On the Points Race and Tempo Race scoreboard table, every other row is a lighter stripe, so a rider can follow their row from bib to total from across the track.
 
 ## 1.1.5 (2026-Oct-30)
 
