@@ -1114,10 +1114,25 @@ def plate_grid(p: QPainter, area: QRectF, bibs: list[str], u: float) -> None:
 # is before it moves. It then travels to the red card over the score
 # play's reorder (scorebug.REORDER_MS, with its easing) while the riders
 # still in close the gap, so the board moves at one pace across formats.
-# The count of riders remaining turns to its new number over the
-# travel's last ELIM_COUNT_MS, as the card lands.
+# The count of riders remaining fades out over the lift, so the card
+# never passes over it, and fades in at its new number over the travel's
+# last ELIM_COUNT_MS, as the card lands: two numbers are never drawn at
+# once.
 ELIM_LIFT_MS = 150
 ELIM_COUNT_MS = 200
+# A rider still in whose new place is in another row of a grid of plates
+# or of cards, or another column of rows, would slide across the others.
+# When one does, the travel splits into three beats: such riders fade out
+# of their old places over the first ELIM_STEP of it, the riders who stay
+# in their row or column slide over the middle, and the others fade into
+# their new places over the last ELIM_STEP, so no rider passes over
+# another.
+ELIM_STEP = 0.3
+# The turn from the start list brings the page's rows in over the time
+# this many rows take one after another, however many rows the canvas
+# lays out: a TV and the preview of another shape lay out different rows,
+# and both start the move at one moment.
+ELIM_TURN_ROWS = 5
 # The traveling card's drawing gives way from the rider's cell to the
 # red card's over this stretch of the travel, so each reads whole at
 # its own end and the plate between them is never drawn twice faint.
@@ -1238,11 +1253,13 @@ class EliminationPage(Page):
         """The move from ``prev`` to ``data``, when one rider was just put out.
 
         Only for the same race, with exactly one rider more out, that
-        rider the new last out and every other rider unchanged, and a
-        last-out card already on screen to replace, or the start list
-        before the race's first rider out (``_first_out``). The last rider
-        left is the race's end, so it shows at once. Anything else (an
-        Undo, a status, a correction) shows at once too.
+        rider the new last out and every other rider unchanged. The
+        last-out card on screen joins the riders out earlier; a page with
+        no card yet, which a Did Not Finish or a Disqualify brought up
+        before anyone was put out, has none to move. From the start list
+        the page turns first (``_first_out``). The last rider left is the
+        race's end, so it shows at once. Anything else (an Undo, a status,
+        a correction) shows at once too.
         """
         if self.clock is None:
             return None
@@ -1251,9 +1268,10 @@ class EliminationPage(Page):
         if not isinstance(prev, Elimination):
             return None
         last, was = data.last_eliminated, prev.last_eliminated
-        if prev.header.race_id != data.header.race_id or last is None or was is None:
+        if prev.header.race_id != data.header.race_id or last is None:
             return None
-        if len(data.remaining) < 2 or data.eliminated != [*prev.eliminated, was]:
+        joined = [] if was is None else [was]
+        if len(data.remaining) < 2 or data.eliminated != [*prev.eliminated, *joined]:
             return None
         out = elim_key(last)
         if [e for e in prev.remaining if e == last] != [last]:
@@ -1286,12 +1304,10 @@ class EliminationPage(Page):
             return None
         # A page the board has not shown yet has no size of its own; it
         # takes the start list's, which the board gives it as it turns, so
-        # the rows are counted on the layout the stands will see.
+        # the move is worked out for the layout the stands will see.
         self.setGeometry(self.outgoing.geometry())
         before = Elimination(header=data.header, remaining=list(prev.roster))
-        grid, _side, top = self._areas(self.margin_rect())
-        rows = len(set(self._cell_rows(self._cells(before.remaining, grid, top)[1])))
-        turn = Turn(start=now, picture=picture, rows=rows, page=0)
+        turn = Turn(start=now, picture=picture, rows=ELIM_TURN_ROWS, page=0)
         return ElimMove(turn.release, before, elim_key(last), False, self._look(), turn=turn)
 
     @staticmethod
@@ -1726,24 +1742,15 @@ class EliminationPage(Page):
         d: Elimination = self.data
         u = self.u
         lift = ease_out(phase(ms, 0, ELIM_LIFT_MS))
-        k = ease_out(phase(ms, ELIM_LIFT_MS, scorebug.REORDER_MS))
+        x = phase(ms, ELIM_LIFT_MS, scorebug.REORDER_MS)
+        k = ease_out(x)
         count_at = ELIM_LIFT_MS + scorebug.REORDER_MS - ELIM_COUNT_MS
         count = ease_in_out(phase(ms, count_at, ELIM_COUNT_MS))
         card = self._out_card_rect(side)
         old_shape, old, new_shape, new, to_look = self._move_layout(grid, card, top)
         going = next((c for c in old if c.key == m.out), None)
         if old_shape == new_shape:
-            # One shape: each rider slides from the old place to the new.
-            was = {c.key: c.rect.topLeft() for c in old}
-            for cell in new:
-                p.save()
-                at = was.get(cell.key)
-                if at is None:
-                    p.setOpacity(k)
-                else:
-                    p.translate((at - cell.rect.topLeft()) * (1 - k))
-                self._draw_cell(p, cell)
-                p.restore()
+            self._close_gap(p, old, new, x, k)
         else:
             # Rows to cards, or another column count or cell size: one
             # shape is never morphed into another, so the list crossfades.
@@ -1765,27 +1772,25 @@ class EliminationPage(Page):
         self._out_label(p, side)
         p.restore()
         y = card.bottom() + 56 * u
-        if first:
-            # With no card above it, the count stood at the column's top,
-            # in the card's place: it moves down by the travel's middle,
-            # so the card arriving never passes over it.
-            drop = ease_in_out(phase(ms, 0, ELIM_LIFT_MS + scorebug.REORDER_MS / 2))
-            y = side.y() + (y - side.y()) * drop
-        else:
+        if not first:
             p.save()
             p.setOpacity(1 - k)
             self._out_card(p, card, m.before.last_eliminated, m.fresh)
             p.restore()
-        # The figure crossfades; the words, the same before and after,
-        # move with its width rather than draw twice.
-        was, now = len(m.before.remaining), len(d.remaining)
-        p.save()
-        p.setOpacity(1 - count)
-        w0 = self._count_figure(p, side, y, was)
-        p.setOpacity(count)
-        w1 = self._count_figure(p, side, y, now)
-        p.restore()
-        self._count_words(p, side, y, now, w0 + (w1 - w0) * count)
+        # The count is gone before the card leaves its cell and back once
+        # it has landed, so the card's path is clear of it wherever the
+        # rider stood. With no card above it, the count stood at the
+        # column's top, in the card's place.
+        gone = ease_in_out(phase(ms, 0, ELIM_LIFT_MS))
+        for at, n, opacity in (
+            (side.y() if first else y, len(m.before.remaining), 1 - gone),
+            (y, len(d.remaining), count),
+        ):
+            if opacity > 0:
+                p.save()
+                p.setOpacity(opacity)
+                self._count(p, side, at, n)
+                p.restore()
         y += 140 * u
         self._earlier_move(p, side, y, m.before.eliminated, d.eliminated, k)
 
@@ -1797,6 +1802,45 @@ class EliminationPage(Page):
             p.restore()
         else:
             self._travel(p, going, card, d.last_eliminated, to_look, lift, k)
+
+    def _close_gap(self, p: QPainter, old: list[Cell], new: list[Cell], x: float, k: float) -> None:
+        """The riders still in closing the gap, ``x`` of the way through the travel, one shape held.
+
+        A rider whose new cell is in its old row, or its old column, slides
+        along it; the riders of one row or column keep their order and
+        their spacing as they go, so none passes over another. A rider who
+        changes row or column (plates and cards fill rows, rider rows fill
+        columns), or comes into view, fades out of its old cell and into
+        its new one, in the beats ELIM_STEP sets, with the slides between.
+        """
+        was = {c.key: c.rect for c in old}
+
+        def in_line(cell: Cell) -> bool:
+            at = was.get(cell.key)
+            if at is None:
+                return False
+            return math.isclose(at.y(), cell.rect.y()) or math.isclose(at.x(), cell.rect.x())
+
+        lines = [in_line(c) for c in new]
+        slide = k if all(lines) else ease_in_out(phase(x, ELIM_STEP, 1 - 2 * ELIM_STEP))
+        leaving = 1 - ease_in_out(phase(x, 0, ELIM_STEP))
+        arriving = ease_in_out(phase(x, 1 - ELIM_STEP, ELIM_STEP))
+        for cell, line in zip(new, lines, strict=True):
+            at = was.get(cell.key)
+            if line:
+                shifts = [((at.topLeft() - cell.rect.topLeft()) * (1 - slide), 1.0)]
+            else:
+                shifts = [(QPointF(), arriving)]
+                if at is not None:
+                    shifts.append((at.topLeft() - cell.rect.topLeft(), leaving))
+            for shift, opacity in shifts:
+                if opacity <= 0:
+                    continue
+                p.save()
+                p.setOpacity(opacity)
+                p.translate(shift)
+                self._draw_cell(p, cell)
+                p.restore()
 
     def _move_layout(self, grid: QRectF, card: QRectF, top: float) -> tuple:
         """Both lists' cells and shapes and the red card's look, worked out once a move."""
@@ -1832,8 +1876,12 @@ class EliminationPage(Page):
             self.section_label(p, grid.x(), grid.y(), "Still racing")
             self._count(p, side, side.y(), len(m.before.remaining))
             p.restore()
-        for cell, row in zip(cells, self._cell_rows(cells), strict=True):
-            k = scorebug.intro_row(row_ms, row)
+        rows = self._cell_rows(cells)
+        # Rows past ELIM_TURN_ROWS come in closer together, so the last
+        # starts when the span's last would on every canvas.
+        spread = min(1.0, (turn.rows - 1) / max(1, max(rows, default=0)))
+        for cell, row in zip(cells, rows, strict=True):
+            k = scorebug.intro_row(row_ms, row * spread)
             if k > 0:
                 self.turn_arriving(p, k)
                 self._draw_cell(p, cell)

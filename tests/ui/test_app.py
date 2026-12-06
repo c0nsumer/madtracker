@@ -1275,7 +1275,12 @@ def test_a_click_on_the_preview_switches_the_tv_and_the_menu_follows(make_app, t
     assert c.main.live_action.isChecked() and not c.main.logo_action.isChecked()
     # The pane is no button, so it flashes on its own, as every button does.
     assert tv.property("flash") is True
-    QTest.qWait(style.FLASH_MS + 60)
+    # The flash clears on a timer: wait for it, not for a fixed time, so a
+    # slow first paint of the race on a loaded machine cannot outlast the wait.
+    for _ in range(200):
+        if tv.property("flash") is False:
+            break
+        QTest.qWait(10)
     assert tv.property("flash") is False
     c.main.logo_action.trigger()
     assert not c.board_live and not tv.is_live()

@@ -1620,19 +1620,20 @@ def test_the_first_sprints_places_turn_as_its_last_total_lands(qtbot, drawn, mon
 def put_out(before: P.Elimination, i: int) -> P.Elimination:
     """``before`` with its ``i``th rider still in put out at the bell."""
     going = before.remaining[i]
+    was = [before.last_eliminated] if before.last_eliminated is not None else []
     return P.Elimination(
         header=before.header,
         remaining=[e for e in before.remaining if e is not going],
         last_eliminated=going,
-        eliminated=[*before.eliminated, before.last_eliminated],
+        eliminated=[*before.eliminated, *was],
     )
 
 
-def eliminating(qtbot, before: P.Elimination, label: str = "bibs_names"):
+def eliminating(qtbot, before: P.Elimination, label: str = "bibs_names", size=(1920, 1080)):
     """A clocked board showing ``before``, the page a rider is put out from."""
     from madtracker.board.motion import ManualClock
 
-    w = render(qtbot, "elimination", before, label=label)
+    w = render(qtbot, "elimination", before, size=size, label=label)
     clock = ManualClock(0.0)
     w.set_clock(clock)
     return w, clock
@@ -1696,7 +1697,8 @@ def rest_ms() -> float:
 
 def at_rest_as_fresh(qtbot, w, data: P.Elimination, label: str = "bibs_names") -> None:
     """The board at rest is the page a fresh feed of ``data`` draws, the bell's news still fresh."""
-    fresh = render(qtbot, "elimination", copy.deepcopy(data), label=label)
+    size = w.size().toTuple()
+    fresh = render(qtbot, "elimination", copy.deepcopy(data), size=size, label=label)
     fresh.pages["elimination"].fresh = w.pages["elimination"].fresh
     assert w.grab().toImage() == fresh.grab().toImage()
 
@@ -1752,7 +1754,9 @@ def test_a_remaining_rider_slides_to_its_new_place_while_the_shape_holds(qtbot, 
     assert mid.size() == old.size() == new.size()
 
 
-def test_the_count_turns_to_the_new_number_as_the_card_lands(qtbot, monkeypatch):
+def test_the_count_leaves_with_the_lift_and_turns_to_the_new_number_as_the_card_lands(
+    qtbot, monkeypatch
+):
     from madtracker.board import pages
 
     looks = record_looks(monkeypatch)
@@ -1767,10 +1771,10 @@ def test_the_count_turns_to_the_new_number_as_the_card_lands(qtbot, monkeypatch)
         w.grab()
         return {s: op for s, op, _dx in looks if s in ("9", "8")}
 
-    assert count(10) == {"9": 1.0, "8": 0.0}
-    assert count(lands - pages.ELIM_COUNT_MS - 1) == {"9": 1.0, "8": 0.0}
-    halfway = count(lands - pages.ELIM_COUNT_MS / 2)
-    assert 0 < halfway["9"] < 1 and 0 < halfway["8"] < 1
+    assert 0 < count(pages.ELIM_LIFT_MS / 2)["9"] < 1
+    assert count(pages.ELIM_LIFT_MS) == {}
+    assert count(lands - pages.ELIM_COUNT_MS - 1) == {}
+    assert 0 < count(lands - pages.ELIM_COUNT_MS / 2)["8"] < 1
     assert count(lands + 10) == {"8": 1.0}
 
 
@@ -2108,6 +2112,223 @@ def test_a_display_connected_mid_race_shows_the_first_rider_out_at_once(qtbot):
     w.set_layout("elimination", data)
     assert not w.pages["elimination"].moving_now()
     at_rest_as_fresh(qtbot, w, data)
+
+
+def no_one_out_yet(n: int) -> P.Elimination:
+    """The page a Did Not Finish brings up as the race's first entry: no red card, nobody out earlier."""
+    roster = start_list(n + 1).roster
+    return P.Elimination(header=ELIM, remaining=roster[1:])
+
+
+@pytest.mark.parametrize("label", ["bibs_names", "names", "bibs"])
+def test_the_first_rider_out_after_a_did_not_finish_travels_to_the_red_card(
+    qtbot, monkeypatch, label
+):
+    from madtracker.board import pages
+
+    marks = record_marks(monkeypatch)
+    before = no_one_out_yet(9)
+    data = put_out(before, 5)
+    going = data.last_eliminated
+    look = going.names[0] if label == "names" else going.bibs[0]
+    w, clock = eliminating(qtbot, before, label)
+    page = w.pages["elimination"]
+    w.set_layout("elimination", data)
+    assert page.moving_now() and page._move.turn is None
+    cell, cell_size = mark(marks_at(w, clock, marks, pages.ELIM_LIFT_MS - 10), look)
+    mid_ms = pages.ELIM_LIFT_MS + scorebug.REORDER_MS * 0.2
+    seen = marks_at(w, clock, marks, mid_ms)
+    mid = [(r, size) for s, r, op, size in seen if s == look and op]
+    assert "OUT EARLIER" not in [s for s, *_ in seen]
+    card, card_size = mark(marks_at(w, clock, marks, rest_ms()), look)
+    assert mid
+    for r, size in mid:
+        assert between(cell.center().x(), card.center().x(), r.center().x()), r
+        assert between(cell.center().y(), card.center().y(), r.center().y()), r
+        assert between(cell_size, card_size, size), (cell_size, size, card_size)
+    assert not page.moving_now()
+    at_rest_as_fresh(qtbot, w, data, label)
+
+
+@pytest.mark.parametrize("label", ["bibs_names", "names", "bibs"])
+def test_the_first_rider_out_starts_moving_at_one_moment_on_every_canvas(qtbot, label):
+    """The TV and the preview, of other shapes and so of other rows, start
+    the move at one clock time for every field."""
+    from madtracker.board.motion import ManualClock
+
+    sizes = [(1024, 768), (1920, 1080), (242, 136)]
+    boards = []
+    for size in sizes:
+        w = render(qtbot, "pre_race", start_list(3), size=size, label=label)
+        w.set_clock(ManualClock(0.0))
+        boards.append(w)
+    for n in (3, 5, 7, 10, 16, 24):
+        starts = []
+        for w in boards:
+            w.set_layout("pre_race", start_list(n))
+            w.set_layout("elimination", first_out(n, n // 2))
+            starts.append(w.pages["elimination"]._move.start)
+        assert len(set(starts)) == 1, (n, starts)
+
+
+def record_riders(monkeypatch, page) -> list[tuple[str, QRectF, float]]:
+    """Each rider still in as the grid draws them: a plate by its bib, or a
+    plain band, with its rect on the page and the painter's opacity."""
+    from madtracker.board import team_rows
+    from madtracker.board import theme as t
+
+    seen: list = []
+    band, plate = team_rows.paint_band, t.plate
+
+    def record_band(p, row, color, *args, **kwargs):
+        seen.append((color, p.transform().mapRect(QRectF(row)), p.opacity()))
+        return band(p, row, color, *args, **kwargs)
+
+    def record_plate(p, rect, bib, out=False):
+        if not out:
+            seen.append((f"plate {bib}", p.transform().mapRect(QRectF(rect)), p.opacity()))
+        return plate(p, rect, bib, out)
+
+    monkeypatch.setattr(team_rows, "paint_band", record_band)
+    monkeypatch.setattr(t, "plate", record_plate)
+    return seen
+
+
+def overlapping(a: QRectF, b: QRectF) -> bool:
+    common = a.intersected(b)
+    return common.width() > 0.5 and common.height() > 0.5
+
+
+def wrapping_moves(qtbot, layout: str, size) -> list[tuple[P.Elimination, P.Elimination]]:
+    """Riders put out where the shape holds and a rider still in changes its row or column."""
+    label = "bibs" if layout == "plates" else "bibs_names"
+    probe = render(qtbot, "elimination", elimination(9), size=size, label=label)
+    page = probe.pages["elimination"]
+    grid, _side, top = page._areas(page.margin_rect())
+    moves = []
+    for n in range(5, 25):
+        before = elimination(n)
+        data = put_out(before, 0)
+        old_shape, old = page._cells(before.remaining, grid, top)
+        new_shape, new = page._cells(data.remaining, grid, top)
+        if old_shape != new_shape or old_shape[0] != layout:
+            continue
+        was = {c.key: c.rect for c in old}
+        if any(
+            was[c.key].x() != c.rect.x() and was[c.key].y() != c.rect.y()
+            for c in new
+            if c.key in was
+        ):
+            moves.append((before, data))
+    return moves[:2]
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (1024, 768)], ids=["1920", "1024"])
+@pytest.mark.parametrize("layout", ["plates", "rows", "cards"])
+def test_a_rider_changing_row_or_column_never_passes_over_another(qtbot, monkeypatch, layout, size):
+    """Every frame of the move, no two riders still in are drawn over each
+    other: those who change row or column fade, the rest slide."""
+    from madtracker.board import theme as t
+
+    moves = wrapping_moves(qtbot, layout, size)
+    assert moves
+    label = "bibs" if layout == "plates" else "bibs_names"
+    for before, data in moves:
+        w, clock = eliminating(qtbot, before, label, size)
+        page = w.pages["elimination"]
+        seen = record_riders(monkeypatch, page)
+        w.set_layout("elimination", data)
+        bibs = {e.bibs[0] for e in data.remaining}
+        for ms in range(0, int(rest_ms()), 16):
+            clock.advance(ms - clock.now())
+            seen.clear()
+            page.grab()
+            out = [r for color, r, _op in seen if color == t.OUT.name()]
+            plates = {f"plate {b}" for b in bibs}
+            shown = [(what, r) for what, r, op in seen if op > 0.01]
+            # A rider's plate sits on its own band, so bands meet bands
+            # and plates meet plates.
+            for riders in (
+                [(what, r) for what, r in shown if what is None and r not in out],
+                [(what, r) for what, r in shown if what in plates],
+            ):
+                for i, (what, r) in enumerate(riders):
+                    for other, r2 in riders[i + 1 :]:
+                        assert not overlapping(r, r2), (len(data.remaining), ms, what, other)
+        clock.advance(rest_ms() - clock.now())
+        at_rest_as_fresh(qtbot, w, data, label)
+        monkeypatch.undo()
+
+
+def record_counts(monkeypatch) -> list[tuple[int, QRectF, float]]:
+    """Each count of riders remaining the Elimination page draws: its number, its rect, its opacity."""
+    from madtracker.board.pages import EliminationPage
+
+    counts: list = []
+    figure = EliminationPage._count_figure
+
+    def record(self, p, side, y, n):
+        # The figure's line, which the words share.
+        rect = QRectF(side.x(), y, side.width(), 110 * self.u)
+        counts.append((n, p.transform().mapRect(rect), p.opacity()))
+        return figure(self, p, side, y, n)
+
+    monkeypatch.setattr(EliminationPage, "_count_figure", record)
+    return counts
+
+
+def count_frames(qtbot, monkeypatch, n: int, label: str, size):
+    """Every 16 ms frame of four moves, the first rider out and a later
+    one, each from the top of the grid and its foot: the out-colored bands
+    and the counts each frame draws."""
+    bands = record_bands(monkeypatch)
+    counts = record_counts(monkeypatch)
+    cases = []
+    for i in (0, n - 1):
+        before = elimination(n)
+        w, clock = eliminating(qtbot, before, label, size)
+        w.set_layout("elimination", put_out(before, i))
+        cases.append((w, clock, 0.0))
+        w, clock, _picture = from_start_list(qtbot, n + 1, label, size)
+        w.set_layout("elimination", first_out(n + 1, i))
+        cases.append((w, clock, w.pages["elimination"]._move.start))
+    for w, clock, start in cases:
+        page = w.pages["elimination"]
+        for ms in range(0, int(rest_ms()), 16):
+            clock.advance(start + ms - clock.now())
+            bands.clear()
+            counts.clear()
+            page.grab()
+            yield ms, list(bands), [(c, r) for c, r, op in counts if op > 0.02]
+
+
+COUNT_CASES = pytest.mark.parametrize(
+    ("n", "label", "size"),
+    [
+        (n, label, size)
+        for n in (5, 9, 14)
+        for label in ("bibs_names", "bibs")
+        for size in ((1920, 1080), (1024, 768))
+    ],
+    ids=lambda v: f"{v[0]}" if isinstance(v, tuple) else str(v),
+)
+
+
+@COUNT_CASES
+def test_the_traveling_card_never_passes_over_the_count(qtbot, monkeypatch, n, label, size):
+    from madtracker.board import theme as t
+
+    for ms, bands, shown in count_frames(qtbot, monkeypatch, n, label, size):
+        for b in bands:
+            if b["color"] == t.OUT.name():
+                for c, r in shown:
+                    assert not overlapping(b["row"], r), (ms, c, b["row"], r)
+
+
+@COUNT_CASES
+def test_the_count_never_shows_two_numbers_at_once(qtbot, monkeypatch, n, label, size):
+    for ms, _bands, shown in count_frames(qtbot, monkeypatch, n, label, size):
+        assert len(shown) <= 1, (ms, shown)
 
 
 # Stripes on the rider table ---------------------------------------------------
