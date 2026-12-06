@@ -1243,6 +1243,78 @@ def test_the_undo_of_the_sprint_that_decided_the_race_moves_quietly(qtbot, drawn
     assert w.grab().toImage() == fresh.grab().toImage()
 
 
+# Four riders place, and the sprint reorders once its last total lands.
+SPRINT = {8: 30, 6: 20, 4: 9, 2: 1}
+SPRINT_REORDER = 3 * scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+
+
+def undo_frames(qtbot, monkeypatch, prev, data, at: float):
+    """A play of ``data`` from ``prev``, its Undo ``at`` ms in, and 16 ms frames to rest.
+
+    Returns each rider's row y in the frame before the Undo, then each
+    frame's rows, the strings drawn with their opacity, whether a chip
+    was drawn, and the PENALTY column's open fraction, and the rows at rest.
+    """
+    chips = record_score_chips(monkeypatch)
+    marks = record_opacities(monkeypatch)
+    names = [r.entry.names[0] for r in prev.rows]
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(prev))
+    rest = {s: r.center().y() for s, r, _op in marks if s in names}
+    w, clock = playing(qtbot, prev)
+    page = w.pages["sprint_points"]
+    w.set_layout("sprint_points", data)
+
+    def one(ms: float):
+        clock.advance(ms - clock.now())
+        chips.clear()
+        marks.clear()
+        w.grab()
+        rows = {s: r.center().y() for s, r, _op in marks if s in names}
+        return rows, strongest(marks, lambda s, r: True), bool(chips), page._pen_open
+
+    before = one(at)
+    w.set_layout("sprint_points", replace(copy.deepcopy(prev), scored=None))
+    after, ms = [], at + 16
+    while ms <= at + scorebug.REORDER_MS + 48:
+        after.append(one(ms))
+        ms += 16
+    assert not page.scoring_now()
+    assert w.grab().toImage() == fresh.grab().toImage()
+    return before, after, rest
+
+
+def assert_no_jump(before, after, rest) -> None:
+    """In the frame after the Undo, no row moves more than a frame's slide."""
+    first = after[0][0]
+    for who, y in before[0].items():
+        assert abs(first[who] - y) <= 0.1 * abs(rest[who] - y) + 1, (who, y, first[who])
+
+
+@pytest.mark.parametrize("at", [300, 1000, SPRINT_REORDER + 100])
+def test_an_undo_mid_sprint_moves_from_the_rider_table_on_screen(qtbot, monkeypatch, at):
+    """An Undo as a sprint plays, before or during its reorder: no row
+    jumps, the chips go at once, and the table rests as a fresh board."""
+    prev = table(9)
+    before, after, rest = undo_frames(qtbot, monkeypatch, prev, scored(prev, SPRINT), at)
+    assert_no_jump(before, after, rest)
+    assert not any(chip for _rows, _seen, chip, _pen in after)
+    # Rider 8's 74 lands at SWAP_AT_MS and dips back; rider 2's 57 never lands before 1000.
+    landed = [seen.get("74", 0.0) for _rows, seen, _chip, _pen in after]
+    assert (0 < landed[0]) == (at >= scorebug.SWAP_AT_MS) and landed[-1] == 0
+    if at <= 1000:
+        assert not any(seen.get("57") for _rows, seen, _chip, _pen in after)
+
+
+def test_an_undo_of_a_first_penalty_closes_the_rider_column_from_where_it_stood(qtbot, monkeypatch):
+    prev = table(9)
+    first = scored(prev, {1: -5}, kind="penalty", penalties={1: -5})
+    before, after, rest = undo_frames(qtbot, monkeypatch, prev, first, 100)
+    assert_no_jump(before, after, rest)
+    opened = [before[3]] + [pen for *_x, pen in after]
+    assert 0 < opened[0] < 1 and opened[-1] == 0
+    assert all(b <= a + 1e-9 for a, b in zip(opened, opened[1:], strict=False)), opened
+
+
 def test_a_headless_board_opens_the_penalty_column_at_once(qtbot, drawn):
     prev = table(8)
     w = render(qtbot, "sprint_points", prev)

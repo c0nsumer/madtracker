@@ -2492,39 +2492,183 @@ def test_an_undo_slides_the_rows_back_and_crossfades_the_totals(qtbot, drawn, mo
     assert at_rest_as(qtbot, w, copy.deepcopy(prev))
 
 
-def test_an_undo_mid_sequence_stops_the_play_and_moves_from_where_it_was_going(
+def test_an_undo_mid_sequence_stops_the_play_and_moves_from_what_the_stands_see(
     qtbot, drawn, monkeypatch
 ):
     """The board never goes on announcing points that no longer stand: the
-    play stops, and the table moves quietly from the one it was playing to."""
+    play stops, its chips go at once, and the table moves quietly from the
+    one on screen. Red's 33 had landed, so it dips back to 28; Orange's 15
+    was still under its chip, so it never shows."""
     from madtracker.board import scorebug
 
     chips = record_chips(monkeypatch)
     looks = record_looks(monkeypatch)
     prev = standings(5)
-    data = scored(prev, {"Red": 5, "Orange": 3})
+    data = scored(prev, {"Red": 5, "Orange": 4})
     w, clock = playing(qtbot, prev)
     page = w.pages["madison"]
     w.set_layout("madison", data)
-    frame(w, clock, drawn, 500)
+    assert "33" in frame(w, clock, drawn, 900)
     w.set_layout("madison", quiet(standings(5)))
     chips.clear()
     looks.clear()
-    # Red's 33, the total it was playing to, goes out first, then 28 comes in.
-    frame(w, clock, drawn, 500 + scorebug.REORDER_MS / 10)
+    # Red's 33, the total on screen, goes out first, then 28 comes in.
+    frame(w, clock, drawn, 900 + scorebug.REORDER_MS / 10)
     seen = fades(looks)
-    assert 0 < seen["33"] < 1 and "28" not in seen
+    assert 0 < seen["33"] < 1 and "28" not in seen and "15" not in seen
     looks.clear()
-    frame(w, clock, drawn, 500 + scorebug.REORDER_MS / 2)
+    frame(w, clock, drawn, 900 + scorebug.REORDER_MS / 2)
     assert page.scoring_now() and not chips
     seen = fades(looks)
-    assert "33" not in seen and 0 < seen["28"] < 1
-    at = frame(w, clock, drawn, 500 + scorebug.REORDER_MS + 10)
+    assert "33" not in seen and 0 < seen["28"] < 1 and "15" not in seen
+    at = frame(w, clock, drawn, 900 + scorebug.REORDER_MS + 10)
     assert {"28", "17", "11", "6", "−14"} <= set(at) and "33" not in at
     assert not page.scoring_now()
     frame(w, clock, drawn, SETTLED)
     assert not chips
     assert at_rest_as(qtbot, w, quiet(standings(5)))
+
+
+# A four-step sprint that reorders once its last total lands: Black 26,
+# Yellow 21, Orange 20, Blue 18 under Red's 28. Its reorder starts here.
+FOUR = {"Black": 40, "Yellow": 15, "Orange": 9, "Blue": 1}
+FOUR_REORDER = 3 * scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+
+
+def undo_frames(qtbot, drawn, monkeypatch, prev, data, at: float):
+    """A play of ``data`` from ``prev``, its Undo ``at`` ms in, and 16 ms frames to rest.
+
+    Returns each team's row y in the frame before the Undo, each frame's
+    rows, the totals drawn in the TOTAL column with their opacity, whether
+    a chip was drawn, and the PENALTY column's open fraction from the
+    Undo on, the rows at rest, and the board.
+    """
+    chips = record_chips(monkeypatch)
+    marks = record_paint(monkeypatch)
+    teams = [r.entry.team for r in prev.rows]
+    fresh = render(qtbot, "madison", copy.deepcopy(prev))
+    right = max(r.right() for s, r, *_ in marks if s == "28")
+    rest = {s: r.center().y() for s, r, *_ in marks if s in teams}
+    w, clock = playing(qtbot, prev)
+    page = w.pages["madison"]
+    w.set_layout("madison", data)
+
+    def one(ms: float):
+        clock.advance(ms - clock.now())
+        chips.clear()
+        marks.clear()
+        w.grab()
+        rows = {s: r.center().y() for s, r, *_ in marks if s in teams}
+        totals: dict[str, float] = {}
+        for s, r, op, *_ in marks:
+            if abs(r.right() - right) < 1:
+                totals[s] = max(op, totals.get(s, 0.0))
+        return rows, totals, bool(chips), page._pen_open
+
+    before = one(at)
+    w.set_layout("madison", quiet(copy.deepcopy(prev)))
+    after, ms = [], at + 16
+    while ms <= at + scorebug.REORDER_MS + 48:
+        after.append(one(ms))
+        ms += 16
+    assert not page.scoring_now()
+    assert w.grab().toImage() == fresh.grab().toImage()
+    return before, after, rest
+
+
+def assert_no_jump(before, after, rest) -> None:
+    """In the frame after the Undo, no row moves more than a frame's slide.
+
+    The quiet move eases out over REORDER_MS, so its first 16 ms carry a
+    row under a tenth of the way to where it rests.
+    """
+    first = after[0][0]
+    for team, y in before[0].items():
+        assert abs(first[team] - y) <= 0.1 * abs(rest[team] - y) + 1, (team, y, first[team])
+
+
+@pytest.mark.parametrize("at", [100, 300, 600, 1000])
+def test_an_undo_mid_sprint_moves_from_the_table_on_screen(qtbot, drawn, monkeypatch, at):
+    """An Undo as a sprint plays, before its reorder: no row jumps, the
+    chips go at once, a total that had landed dips from the landed value,
+    and one still under its chip never shows its new value. The table
+    rests as a fresh board fed the Undo's payload."""
+    prev = standings(5)
+    data = scored(prev, FOUR)
+    before, after, rest = undo_frames(qtbot, drawn, monkeypatch, prev, data, at)
+    assert_no_jump(before, after, rest)
+    assert not any(chip for _rows, _totals, chip, _pen in after)
+    new = {"Black": "26", "Yellow": "21", "Orange": "20", "Blue": "18"}
+    for i, team in enumerate(FOUR):
+        landed = at - i * scorebug.STEP_GAP_MS >= scorebug.SWAP_AT_MS
+        shown = [totals.get(new[team], 0.0) for _rows, totals, _chip, _pen in after]
+        if landed:
+            assert 0 < shown[0] <= 1 and shown[-1] == 0, team
+        else:
+            assert not any(shown), team
+
+
+def test_an_undo_in_the_sprints_reorder_moves_on_from_where_the_rows_stand(
+    qtbot, drawn, monkeypatch
+):
+    """An Undo once the reorder has begun: each row starts back from where
+    it stands mid-slide, so none jumps."""
+    prev = standings(5)
+    data = scored(prev, FOUR)
+    before, after, rest = undo_frames(qtbot, drawn, monkeypatch, prev, data, FOUR_REORDER + 100)
+    assert_no_jump(before, after, rest)
+
+
+@pytest.mark.parametrize("at", [100, 200])
+def test_an_undo_of_a_first_penalty_closes_its_column_from_where_it_stood(
+    qtbot, drawn, monkeypatch, at
+):
+    """The first penalty, then its Undo as the column opens: the row stays
+    where it stands, and the PENALTY column closes from the fraction it
+    had reached, never opening further after the Undo."""
+    prev = standings(8)
+    first = penalized(prev, "Blue", -5)
+    before, after, rest = undo_frames(qtbot, drawn, monkeypatch, prev, first, at)
+    assert_no_jump(before, after, rest)
+    opened = [before[3]] + [pen for *_x, pen in after]
+    assert 0 < opened[0] < 1 and opened[-1] == 0
+    assert all(b <= a + 1e-9 for a, b in zip(opened, opened[1:], strict=False)), opened
+
+
+def test_an_undo_right_after_the_entry_rests_at_once(qtbot, drawn, monkeypatch):
+    """Nothing had landed or moved, so the chips go and the table on screen
+    is already the one that stands."""
+    chips = record_chips(monkeypatch)
+    prev = standings(5)
+    w, clock = playing(qtbot, prev)
+    w.set_layout("madison", scored(prev, FOUR))
+    frame(w, clock, drawn, 0)
+    w.set_layout("madison", quiet(copy.deepcopy(prev)))
+    chips.clear()
+    frame(w, clock, drawn, 16)
+    assert not w.pages["madison"].scoring_now() and not chips
+    assert at_rest_as(qtbot, w, copy.deepcopy(prev))
+
+
+def test_a_correction_mid_sprint_moves_from_the_order_on_screen(qtbot, drawn, monkeypatch):
+    """A different result for the sprint as it plays: the rows start from
+    the order on screen, not from the order the play was going to."""
+    prev = standings(5)
+    corrected = quiet(scored(prev, {"Orange": 9, "Blue": 1}))
+    chips = record_chips(monkeypatch)
+    w, clock = playing(qtbot, prev)
+    w.set_layout("madison", scored(prev, FOUR))
+    was = frame(w, clock, drawn, 300)
+    w.set_layout("madison", corrected)
+    chips.clear()
+    at = frame(w, clock, drawn, 316)
+    teams = ["Red", "Blue", "Orange", "Yellow", "Black"]
+    for team in teams:
+        assert abs(at[team][0].center().y() - was[team][0].center().y()) < 30, team
+    assert not chips
+    frame(w, clock, drawn, 300 + scorebug.REORDER_MS + 32)
+    assert not w.pages["madison"].scoring_now()
+    assert at_rest_as(qtbot, w, copy.deepcopy(corrected))
 
 
 def test_a_second_undo_mid_move_moves_on_from_where_the_first_was_going(qtbot, drawn, monkeypatch):
@@ -2644,12 +2788,12 @@ def test_a_status_change_mid_sequence_leaves_it_playing(qtbot, drawn, monkeypatc
     assert at_rest_as(qtbot, w, last)
 
 
-def test_an_undo_after_a_reopen_mid_sequence_moves_quietly_to_the_table_before_the_sprint(
+def test_an_undo_after_a_reopen_mid_sequence_rests_on_the_table_before_the_sprint(
     qtbot, drawn, monkeypatch
 ):
-    """The Undo of the sprint that decided the race, after a Reopen, as the
-    sprint plays: the play stops, and the table moves quietly to the one
-    before the sprint, as any Undo mid-sequence does."""
+    """The Undo of the sprint that decided the race, after a Reopen, before
+    any of its totals land: the chips go, and the table on screen is the
+    one that stands, so nothing moves."""
     chips = record_chips(monkeypatch)
     prev = standings(5)
     data = scored(prev, {"Red": 5, "Orange": 3}, status="Provisional")
@@ -2663,9 +2807,8 @@ def test_an_undo_after_a_reopen_mid_sequence_moves_quietly_to_the_table_before_t
     assert page.scoring_now()
     w.set_layout("madison", copy.deepcopy(prev))
     chips.clear()
-    frame(w, clock, drawn, 400)
-    assert page.scoring_now() and page._queue.playing(clock.now()).quiet and not chips
-    frame(w, clock, drawn, 300 + scorebug.REORDER_MS + 16)
+    # Nothing had landed or moved, so the table on screen is the one that stands.
+    frame(w, clock, drawn, 316)
     assert not page.scoring_now() and not chips
     assert at_rest_as(qtbot, w, prev)
 

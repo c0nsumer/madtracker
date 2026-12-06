@@ -95,6 +95,9 @@ class Play:
     # pages moves the way its place does.
     above_before: int = 0
     above_after: int = 0
+    # A quiet move's starting slot for each row a play it stopped left
+    # partway through its reorder, so each row goes on from where it stands.
+    from_rows: dict[Key, float] | None = None
 
     def slot_before(self, key: Key) -> int:
         """``key``'s row slot on the page before the play; negative above the page."""
@@ -184,8 +187,9 @@ def _rows_at(play: Play, k: float) -> dict[Key, float]:
     """Each row's fractional slot ``k`` of the way from its slot before to its slot after."""
     after = {key: i - play.above_after for i, key in enumerate(play.after)}
     rows = {}
+    starts = play.from_rows or {}
     for i, key in enumerate(play.before):
-        slot = i - play.above_before
+        slot = starts.get(key, i - play.above_before)
         rows[key] = slot + (after.get(key, slot) - slot) * k
     return rows
 

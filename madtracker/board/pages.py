@@ -2453,7 +2453,11 @@ class Scene(NamedTuple):
     ``sprints`` (a rider's SPRINT PTS) are each row's as the table stood
     before the play, ``leaders`` the rows ranked first then, and ``page``
     the page it plays on. ``penalized`` says whether a PENALTY column
-    stood before the play and stands after it.
+    stood before the play and stands after it. ``start`` is the table the
+    play starts from, so a quiet change that stops it can work out what
+    the stands were looking at (``_on_screen``). ``pen_from`` is how far
+    a quiet move's PENALTY column stood open when it began, when that is
+    not as ``penalized`` says: the column of a play it stopped partway.
     """
 
     end: Standings
@@ -2463,6 +2467,8 @@ class Scene(NamedTuple):
     leaders: frozenset[Key]
     page: int
     penalized: tuple[bool, bool] = (False, False)
+    start: Standings | PreRace | None = None
+    pen_from: float | None = None
 
 
 def place_ink(place: str, leader: bool = True) -> QColor:
@@ -2846,18 +2852,72 @@ class StandingsPage(Page):
             return
         # Mid-turn the stands have seen no table yet, so there is none to move from.
         turning = self._turn is not None
+        seen = None if turning else self._on_screen(now)
         self.stop_motion()
         if fresh or turning or shown != self.shown_page():
             return
         # A change with no new scoring (an Undo, a correction) moves the table
-        # there in one quiet move, from the table the last payload settled on.
-        built = self._quiet_for(data, prev)
+        # there in one quiet move, from the table in view: the one the last
+        # payload settled on, or the one a play it stops was showing.
+        if seen is not None:
+            built = self._quiet_for(data, *seen)
+        else:
+            built = self._quiet_for(data, prev)
         if built is not None:
             play, scene = built
             self._held = self.since()
             self._scenes[id(play)] = scene
             self._queue.push(play, now)
             self._ticker.poke()
+
+    def _on_screen(self, now: float) -> tuple[Standings, float, dict | None] | None:
+        """The table a scoring play shows at ``now``, how far its PENALTY column
+        stands open, and each row's slot while its reorder is partway.
+
+        A quiet change that stops the play moves from here, since the
+        stands never saw the table the play was going to. Each figure is
+        the one in view: a total that has landed its new value, one under
+        its chip still its old, and a row's other figures their new values
+        once their crossfade is past halfway. The order and places are the
+        play's starting ones until its reorder begins, and its ending ones
+        after, each row starting from where it stands mid-slide. A chip on
+        screen goes with the play. None while nothing
+        scores, when the play started from the start list, or while a
+        quiet move plays: a second quiet change moves on from where the
+        first was going.
+        """
+        play = self._queue.playing(now)
+        scene = self._scenes.get(id(play)) if play is not None else None
+        if scene is None or play.quiet or not isinstance(scene.start, Standings):
+            return None
+        frame = self._queue.frame(now)
+        starts = {row_key(r): r for r in scene.start.rows}
+        steps = {st.key for st in play.steps}
+        reordered = reorder_progress(play, frame) > 0
+        turned = place_progress(play, frame) >= 0.5
+        ends = {row_key(r): r for r in scene.end.rows}
+        order = [row_key(r) for r in (scene.end if reordered else scene.start).rows]
+        order = [k for k in order if k in ends] + [k for k in ends if k not in set(order)]
+        rows = []
+        for k in order:
+            end = ends[k]
+            was = starts.get(k, end)
+            sides = end if k not in steps or frame.sides.get(k, 0.0) >= 0.5 else was
+            rows.append(
+                replace(
+                    end,
+                    rank=(end if turned else was).rank,
+                    total=frame.totals.get(k, end.total),
+                    laps=sides.laps,
+                    penalty=sides.penalty,
+                    sprints=list(sides.sprints),
+                )
+            )
+        table = replace(scene.end, rows=rows, scored=None)
+        # Mid-reorder each row stands between two slots and goes on from there.
+        moving = any(not float(y).is_integer() for y in frame.rows.values())
+        partway = dict(frame.rows) if moving else None
+        return table, self._penalty_shown(None, play, frame, scene), partway
 
     def stop_motion(self) -> None:
         if self._held is not None:
@@ -3064,6 +3124,8 @@ class StandingsPage(Page):
         if scene is None or frame is None:
             return 1.0 if self.penalized() else 0.0
         was, now_open = scene.penalized
+        if play.quiet and scene.pen_from is not None:
+            return scene.pen_from + (float(now_open) - scene.pen_from) * frame.fade
         if was == now_open:
             return 1.0 if was else 0.0
         if play.quiet:
@@ -3142,9 +3204,15 @@ class StandingsPage(Page):
                 steps.append(Step(k, old_total, row.total, old_laps, row.laps))
         if not steps:
             return None
-        return self._built(data, steps, olds, places, order, page)
+        return self._built(data, steps, olds, places, order, page, start=prev)
 
-    def _quiet_for(self, data: Standings, prev) -> tuple[Play, Scene] | None:
+    def _quiet_for(
+        self,
+        data: Standings,
+        prev,
+        pen_from: float | None = None,
+        from_rows: dict[Key, float] | None = None,
+    ) -> tuple[Play, Scene] | None:
         """The quiet play from ``prev``'s table to ``data``'s, on the page in view.
 
         Only for the same race with the same entrants, each in the same
@@ -3153,8 +3221,12 @@ class StandingsPage(Page):
         decided it, End Race Early or Reopen with a correction) moves
         quietly too; the place column holds its wording through the move
         and glides after it (``_wording``). Each row in view whose figures
-        changed has a step that crossfades them. None when no figure in
-        view and no row's place changed.
+        changed has a step that crossfades them. ``pen_from`` is how far
+        the PENALTY column stands open as the move begins, when a play it
+        stops had it partway; the column goes on from there. ``from_rows``
+        is each row's slot partway through the reorder of a play it
+        stops; each row goes on from there. None when no figure in view,
+        no row's place, not the column, and no row partway changes.
         """
         if not isinstance(prev, Standings) or prev.header.race_id != data.header.race_id:
             return None
@@ -3171,9 +3243,18 @@ class StandingsPage(Page):
             figures = (row.total, row.laps, row.penalty, sprint_points(row))
             if figures != (old.total, old.laps, old.penalty, sprint_points(old)):
                 steps.append(Step(k, old.total, row.total, old.laps, row.laps))
-        if not steps and order.shown_before == order.shown_after:
+        opens = 1.0 if any(r.penalty for r in data.rows if not r.status) else 0.0
+        if pen_from == opens:
+            pen_from = None
+        settled = from_rows is None and pen_from is None
+        if not steps and order.shown_before == order.shown_after and settled:
             return None
-        return self._built(data, steps, olds, places, order, page, quiet=True)
+        play, scene = self._built(
+            data, steps, olds, places, order, page, quiet=True, start=prev, pen_from=pen_from
+        )
+        if from_rows is not None:
+            play = replace(play, from_rows=from_rows)
+        return play, scene
 
     def _orders(self, data: Standings, prev: Standings | PreRace, page: int | None = None):
         """What a play from ``prev``'s table to ``data``'s reads, for the entrants on ``page``.
@@ -3216,8 +3297,10 @@ class StandingsPage(Page):
         order: Orders,
         page: int,
         quiet: bool = False,
+        start: Standings | PreRace | None = None,
+        pen_from: float | None = None,
     ) -> tuple[Play, Scene]:
-        """The play of ``steps`` and its scene."""
+        """The play of ``steps`` from the table ``start`` and its scene."""
         # Both orders hold every row drawn. A row that moves onto the page
         # comes from the side of the page it stood on: over the top from an
         # earlier page, from under the last row from a later one. A row that
@@ -3248,7 +3331,8 @@ class StandingsPage(Page):
             any(r.penalty for r in olds.values() if not r.status),
             any(r.penalty for r in data.rows if not r.status),
         )
-        return play, Scene(data, places, penalties, sprints, leaders, page, penalized)
+        scene = Scene(data, places, penalties, sprints, leaders, page, penalized, start, pen_from)
+        return play, scene
 
     def teams(self) -> bool:
         return self.data is not None and any(r.entry.color for r in self.sized(self.data).rows)
