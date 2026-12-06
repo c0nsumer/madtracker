@@ -1,6 +1,7 @@
 """The Madison on the board: the start list names its riders, each team a swatch and fade."""
 
 import copy
+import math
 from dataclasses import replace
 
 import pytest
@@ -1012,7 +1013,10 @@ def test_madison_table_sizes_at_1080(qtbot, drawn, monkeypatch, teams, row_px, t
     for a, b in zip(rows, rows[1:], strict=False):
         assert b.top() - a.bottom() == pytest.approx(team_rows.ROW_GAP)
     assert sizes(drawn, [P.total_text(r.total) for r in data.rows]) == {total}
-    assert sizes(drawn, surnames(data)) == {surname_px}
+    # The surnames are fitted to their names' measured widths, and a
+    # platform's text shaping may measure a name a fraction wider.
+    [surname] = sizes(drawn, surnames(data))
+    assert surname == pytest.approx(surname_px, abs=1)
     [place] = sizes(drawn, ["1", "2", "3", "4", "5"])
     # A decided field's ordinals hold the place to its share of the page.
     assert place <= total * pages.TEAM_PLACE_SCALE + 1
@@ -2640,3 +2644,25 @@ def test_the_first_lap_with_its_l_never_steps_the_figures_down(qtbot, drawn, tea
         data.rows[-1].penalty = -5 if laps else 0
         seen.append(table_sizes(qtbot, drawn, data))
     assert all(s == seen[0] for s in seen)
+
+
+def test_a_shrunk_surname_is_never_cut_while_a_size_above_the_floor_fits(qapp, drawn):
+    """A name's width does not scale exactly with its size, so the shrunk
+    size is checked against the room: at every room a long surname fits
+    at some size above the floor, it is drawn whole."""
+    from PySide6.QtGui import QFontMetricsF, QImage, QPainter
+
+    from madtracker.board import team_rows
+    from madtracker.board import theme as t
+
+    image = QImage(1200, 200, QImage.Format.Format_ARGB32_Premultiplied)
+    p = QPainter(image)
+    try:
+        at_floor = QFontMetricsF(t.font(t.MIN_PX, t.HEAVY)).horizontalAdvance("Ostrowski")
+        for tenth in range(math.ceil(at_floor * 10) + 1, 5200, 7):
+            drawn.clear()
+            rect = QRectF(0, 0, tenth / 10, 200)
+            team_rows.paint_stacked(p, rect, "Dana Ostrowski", 52, 96, surname="Ostrowski")
+            assert "Ostrowski" in [s for s, *_ in drawn], rect.width()
+    finally:
+        p.end()

@@ -767,7 +767,13 @@ def paint_stacked(
     width = fml.horizontalAdvance(last)
     if width > rect.width() > 0:
         least = max(1, round(floor_px))
-        lf = t.font(max(least, int(lf.pixelSize() * rect.width() / width)), t.HEAVY)
+        px = max(least, int(lf.pixelSize() * rect.width() / width))
+        lf = t.font(px, t.HEAVY)
+        # A name's width does not scale exactly with its size, so the
+        # size is stepped down until the name measures inside the room.
+        while px > least and QFontMetricsF(lf).horizontalAdvance(last) > rect.width():
+            px -= 1
+            lf = t.font(px, t.HEAVY)
         fml = QFontMetricsF(lf)
     line = QRectF(rect.x(), last_base - fml.ascent(), rect.width(), fml.height())
     t.text(p, line, t.elide(last, rect.width(), lf), lf, t.TEXT, LEFT)
