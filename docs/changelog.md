@@ -28,6 +28,7 @@ What changed in each release build. Newest first, AI generated.
 - Settings has shorter labels under two headings, **Scoreboard** and **Backups and Exports**. **Backup folder** is now **Extra backup**, and its field is empty until a folder is chosen. **Riders on the scoreboard** is now **Rider details**. **Rulesets...** is at the bottom left.
 - In an Elimination, the first rider put out starts moving to the red Eliminated card while the riders are still coming in on the scoreboard, so it reads as one motion.
 - When a race's first score is recorded, the scoreboard plays the first points as the table's first row comes in, while the rows below are still coming in, so it reads as one motion. Before, the whole table came in and paused first.
+- A Points Race's and a Tempo Race's result on the scoreboard now looks like a Scratch Race's: 1st, 2nd, and 3rd in large rows, the other places below, each with its total. The last sprint's points play on the table first, and then the table clears and the result comes in. A Madison keeps its table.
 - The scoreboard's motion is paced by a precise timer, so it is smoother on Windows.
 - Fixed the **Edit** and **Score** switch's two sides standing past the lower edge of its frame.
 

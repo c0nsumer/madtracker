@@ -244,6 +244,9 @@ def standings(view: RaceView, *, before: tuple[Action, ...] | None = None) -> P.
                 total=int(r.total_points),
             )
         )
+    # A decided Points Race or Tempo Race is shown as a race placed at the
+    # line is, by the same rules (``finish``); the Madison's table is its result.
+    decided = view.state in STATE_STATUS and not view.roster.is_team
     return P.Standings(
         header=header(view),
         sprint_count=columns,
@@ -251,6 +254,7 @@ def standings(view: RaceView, *, before: tuple[Action, ...] | None = None) -> P.
         off_track=off_track,
         current_sprint=max(run) if run else None,
         scored=scored(before, view),
+        result=finish(view, totals=True) if decided else None,
     )
 
 
@@ -337,8 +341,12 @@ def scored(before: tuple[Action, ...] | None, view: RaceView) -> P.Scored | None
     return None
 
 
-def finish(view: RaceView) -> P.Finish:
-    """The result recap: the placed rows, with a word for a placed status."""
+def finish(view: RaceView, *, totals: bool = False) -> P.Finish:
+    """The result recap: the placed rows, with a word for a placed status.
+
+    ``totals`` gives each place its total, for a result that stands on
+    points; the total carries the laps, so no place has a lap chip.
+    """
     placings = []
     for row in view.standings.rows:
         if row.status and not row.placed:
@@ -358,7 +366,10 @@ def finish(view: RaceView) -> P.Finish:
         if row.rank is None:
             continue
         who = _entry_for(view, row.entrant_id)
-        placings.append(P.Placing(row.rank, who, note, row.net_laps))
+        if totals:
+            placings.append(P.Placing(row.rank, who, note, total=P.total_text(row.total_points)))
+        else:
+            placings.append(P.Placing(row.rank, who, note, row.net_laps))
     return P.Finish(header=header(view), placings=placings)
 
 

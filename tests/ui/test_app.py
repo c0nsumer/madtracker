@@ -2204,6 +2204,8 @@ def _board_shape(view):
     layout, payload = board_feed.board_for(view)
     shape = asdict(payload)
     shape["header"].update(race_id=0, title="")
+    if shape.get("result"):
+        shape["result"]["header"].update(race_id=0, title="")
     return layout, shape
 
 

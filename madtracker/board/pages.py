@@ -288,18 +288,33 @@ class Page(QWidget):
         if cleared >= 1 or turn.picture is None:
             return
         picture = turn.picture
+        self.clear_off(
+            p,
+            cleared,
+            lambda q, dy: q.drawPixmap(QPointF(0, dy), picture),
+            picture.devicePixelRatio(),
+        )
+
+    def clear_off(
+        self, p: QPainter, cleared: float, draw: Callable[[QPainter, float], None], dpr: float
+    ) -> None:
+        """What stood on the board, cleared down to a soft edge ``cleared`` of the way down.
+
+        ``draw(painter, dy)`` paints it, the board's background included,
+        ``dy`` down the page. Below the edge it is drawn as it stood; across
+        the edge it comes up from nothing to full (``clear_picture``).
+        """
         band = scorebug.INTRO_CLEAR_BAND * self.u
         top = self.clear_edge(cleared)
         foot = top + band
         p.save()
         p.setClipRect(QRectF(0, foot, self.width(), self.height() - foot))
-        p.drawPixmap(QPointF(0, 0), picture)
+        draw(p, 0.0)
         p.restore()
         if foot <= 0:
             return
-        # The edge itself: its strip of the picture masked by a gradient, so
+        # The edge itself: its strip of the board masked by a gradient, so
         # the mask costs one strip of the board a frame, not the whole page.
-        dpr = picture.devicePixelRatio()
         strip = QImage(
             max(1, math.ceil(self.width() * dpr)),
             max(1, math.ceil(band * dpr)),
@@ -308,7 +323,7 @@ class Page(QWidget):
         strip.setDevicePixelRatio(dpr)
         strip.fill(Qt.GlobalColor.transparent)
         q = QPainter(strip)
-        q.drawPixmap(QPointF(0, -top), picture)
+        draw(q, -top)
         q.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
         fade = QLinearGradient(0, 0, 0, band)
         fade.setColorAt(0, QColor(0, 0, 0, 0))
@@ -2816,7 +2831,9 @@ class StandingsPage(Page):
     every sprint. More than
     PAGE_ROWS rows (TEAM_PAGE_ROWS for teams) are shown a page at a time;
     ``advance`` turns the page, and a rotating Madison table turns its own
-    pages with its rotation.
+    pages with its rotation. A decided Points Race or Tempo Race turns from
+    its table to its result (``Standings.result``) once its plays end, and
+    back when it is no longer decided (``_result_from``, ``_leave_result``).
     """
 
     page = 0
@@ -2886,6 +2903,21 @@ class StandingsPage(Page):
         self._worded = 0.0
         self._suffix = 0.0
         self._pen_open = 0.0
+        # A decided rider table's result (``Standings.result``), drawn by a
+        # result page of its own that is never shown, so it is the page a
+        # race placed at the line shows (``_paint_result``).
+        self._result = FinishPage(self)
+        self._result.hide()
+        # When the board turns from the table to the result: None while
+        # the table stands or its plays run, -inf for a result shown at
+        # once. Worked out from when the plays ended (``_result_from``).
+        self._result_start: float | None = None
+        # When the result was first asked for with the table in view; None
+        # when no turn waits.
+        self._result_asked: float | None = None
+        # The turn to the result: its start and the lines it brings in. It
+        # clears the table live (``_table_at``), so it holds no picture.
+        self._result_turn: Turn | None = None
 
     def now(self) -> float:
         return self.clock.now() if self.clock is not None else 0.0
@@ -2902,8 +2934,60 @@ class StandingsPage(Page):
             self._wording(now)
 
     def _take(self, data, prev, now: float) -> None:
+        """Take ``data``: the table's plays as they stand, and the turn to or from the result.
+
+        A result in view stays up as the race stays decided, a status or
+        a correction redrawn in place, so the table under it plays
+        nothing. A race leaving the decided state with the result in view
+        turns back to the table (``_leave_result``).
+        """
         self._settle(now)
         self.turned_for_score = False
+        fresh = prev is None or self.data is None or self.data.header.race_id != data.header.race_id
+        if not fresh and self.clock is not None and self._result_in_view(now):
+            if data.result is not None:
+                self.stop_motion()
+                super().set_data(data, prev)
+                if self._result_turn is not None:
+                    self._result_turn.rows = self._result_page().turn_rows(self.margin_rect())
+            else:
+                self._leave_result(data, prev, now)
+            return
+        self._take_table(data, prev, now)
+        if data.result is None:
+            self._result_start = self._result_asked = None
+        elif fresh or self.clock is None or (self.outgoing is not None and not self.scoring_now()):
+            # Another race, a board with no clock, or a page turned to with
+            # nothing to play: there is no table in view to turn from.
+            self._result_start, self._result_asked = -math.inf, None
+        else:
+            if self._result_asked is None:
+                self._result_asked = now
+            if self.scoring_now():
+                # The turn waits on the plays now running, whenever they end.
+                self._result_start = None
+            self._ticker.poke()
+
+    def _leave_result(self, data: Standings, prev, now: float) -> None:
+        """Turn from the result in view back to the table, as the race is no longer decided.
+
+        The page as it stands clears top to bottom and the table comes in
+        at rest a row at a time, by the turn the start list turns by
+        (``Turn``, ``rider_turn``); the stands never see the table that
+        stood before the result.
+        """
+        picture = self.grab()
+        self.stop_motion()
+        super().set_data(data, prev)
+        self._result_start = self._result_asked = None
+        self._result_turn = None
+        page, per_page = self.shown_page(), self.per_page()
+        rows = len(data.rows[page * per_page : (page + 1) * per_page])
+        self._held = self.since()
+        self._turn = Turn(start=now, picture=picture, rows=rows, page=page)
+        self._ticker.poke()
+
+    def _take_table(self, data, prev, now: float) -> None:
         shown = self.shown_page() if self.data is not None else None
         if self.data is None or getattr(self.data, "header", None) != getattr(data, "header", None):
             # A change of status alone leaves the same table up, so the
@@ -3571,8 +3655,9 @@ class StandingsPage(Page):
 
     def advance(self) -> None:
         # A score change plays out on the page it began on; the page turns
-        # on the pager's next tick after it.
-        if self.page_count() > 1 and not self.scoring_now():
+        # on the pager's next tick after it. A decided table holds its page
+        # until it turns to the result, which has one page.
+        if self.page_count() > 1 and not self.scoring_now() and self.data.result is None:
             self.page = (self.page + 1) % self.page_count()
             self.update()
 
@@ -3601,8 +3686,9 @@ class StandingsPage(Page):
         return float(self._wake.interval()) if self._wake.isActive() else None
 
     def _busy(self) -> bool:
+        now = self.now()
         return self.isVisible() and (
-            self.scoring_now() or self.moving_now() or self._rewording(self.now())
+            self.scoring_now() or self.moving_now() or self._rewording(now) or self._resulting(now)
         )
 
     def _wake_up(self) -> None:
@@ -3612,7 +3698,8 @@ class StandingsPage(Page):
 
     def _schedule(self) -> None:
         """Frames while anything moves, else one timer for the next change's start."""
-        if self._held is not None or self._rewording(self.now()):
+        now = self.now()
+        if self._held is not None or self._rewording(now) or self._resulting(now):
             self._wake.stop()
             self._ticker.poke()
             return
@@ -3626,10 +3713,113 @@ class StandingsPage(Page):
         else:
             self._wake.start(math.ceil(rotation.until_change(since, rows)) + 1)
 
+    # The result ----------------------------------------------------------
+
+    def _result_from(self, now: float) -> float | None:
+        """When the board turns from the table to the result; None while the table stands.
+
+        RESULT_BEAT_MS after the last play ends, or after the result was
+        asked for if that is later (End Race Early plays nothing), so the
+        stands see the final order and the new stamp settle before the
+        table clears. From when the plays ended
+        (``ScoreQueue.ended_at``), not from when a board paints, so the TV
+        and the preview turn together and a board shown partway picks the
+        turn up where it stands. -inf for a result shown at once.
+        """
+        d = self.data
+        if not isinstance(d, Standings) or d.result is None:
+            return None
+        if self.clock is None:
+            return -math.inf
+        if self._result_asked is None:
+            return -math.inf if self._result_start is None else self._result_start
+        if self._result_start is None:
+            self._release(now)
+            if self._turn is not None or self._queue.busy(now):
+                return None
+            ended = self._queue.ended_at(now)
+            moved = max(self._turn_ended, -math.inf if ended is None else ended)
+            self._result_start = max(self._result_asked, moved) + scorebug.RESULT_BEAT_MS
+        return self._result_start
+
+    def _result_in_view(self, now: float) -> bool:
+        """Whether the result, or the turn to it, is what the board shows at ``now``."""
+        start = self._result_from(now)
+        return start is not None and now >= start
+
+    def _result_page(self) -> "FinishPage":
+        """The result page, set as this board's own page is: its size, type, and riders' label."""
+        page = self._result
+        page.u, page.rider_label, page.texture = self.u, self.rider_label, self.texture
+        if page.size() != self.size():
+            page.resize(self.size())
+        page.data = self.data.result
+        return page
+
+    def _resulting(self, now: float) -> bool:
+        """Whether the board waits to turn to the result, or is turning to it."""
+        if self.clock is None or not isinstance(self.data, Standings) or self.data.result is None:
+            return False
+        start = self._result_from(now)
+        if start is None:
+            return True
+        if not math.isfinite(start):
+            return False
+        turn = self._result_turn
+        rows = (
+            turn.rows
+            if turn is not None and turn.start == start
+            else self._result_page().turn_rows(self.margin_rect())
+        )
+        return now < start + scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(rows)
+
+    def _paint_result(self, p: QPainter, area: QRectF, now: float, start: float) -> None:
+        """The result, or the turn to it: the table at rest clearing top to bottom, then the
+        result's lines coming in, the podium first, as the start list turns into the table."""
+        page = self._result_page()
+        if self.clock is None or not math.isfinite(start):
+            page.paint(p, area)
+            return
+        turn = self._result_turn
+        if turn is None or turn.start != start:
+            turn = Turn(start=start, picture=None, rows=page.turn_rows(area), page=0)
+            self._result_turn = turn
+        if now >= turn.last_in:
+            page.paint(p, area)
+            return
+        cleared = scorebug.intro_clear(now - start)
+        if cleared < 1:
+            # The table as it stood is drawn live, not from a picture taken of
+            # it, so below the edge it is the very frame of the hold.
+            self.clear_off(p, cleared, partial(self._table_at, area, now), self.devicePixelRatioF())
+        page.arrival_ms = turn.row_ms(now)
+        try:
+            page.paint(p, area)
+        finally:
+            page.arrival_ms = None
+
+    def _table_at(self, area: QRectF, now: float, p: QPainter, dy: float) -> None:
+        """The table at ``now`` on its background, ``dy`` down the page."""
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        p.translate(0, dy)
+        p.fillRect(QRectF(self.rect()), t.BG)
+        self._paint_table(p, area, now)
+        p.restore()
+
     def paint(self, p: QPainter, area: QRectF) -> None:
-        u = self.u
         now = self.now()
         self._settle(now)
+        start = self._result_from(now)
+        if start is not None and now >= start:
+            self._paint_result(p, area, now, start)
+        else:
+            self._paint_table(p, area, now)
+        self._schedule()
+
+    def _paint_table(self, p: QPainter, area: QRectF, now: float) -> None:
+        u = self.u
         if self._coming is not None and now >= self._coming.last_in:
             self._coming, self._coming_slots = None, {}
         d = self.data
@@ -3665,7 +3855,6 @@ class StandingsPage(Page):
                 p.setOpacity(scorebug.intro_row(coming.row_ms(now), coming.rows - 1))
             page_dots(p, area, pages, page, u)
             p.restore()
-        self._schedule()
 
     def rider_table(
         self,
@@ -4855,15 +5044,24 @@ REST_LEAD = 8
 REST_END_PAD = 6
 
 
+# A total on the result stands this far in from its row's rounded end, as
+# the rider table's TOTAL does, and this far right of the entry beside it.
+TOTAL_END_PAD = 20
+TOTAL_GAP = 32
+
+
 class FinishPage(Page):
-    """The result of a race placed by its finish: a podium of three, the rest in columns.
+    """A race's result: a podium of three, the rest in columns.
 
     Every place is a rider row (design section 10), its place standing
     left of it as on the table: the podium's bars are the accent, as
     1st is. The rows below the podium have no bar, so their names have
-    its room: a bar there would say nothing. A points race never comes here:
-    its standings table stays up to the end and reads as the result
-    once stamped (``StandingsPage.ordinals``).
+    its room: a bar there would say nothing. A result that stands on
+    points (a Points Race or a Tempo Race, shown from the standings page)
+    gives each place its total at the row's end; the names give way to it.
+    ``arrival_ms`` is how far its rows have come in on the board's turn
+    to it (``scorebug.intro_row``), the podium first and then the rows
+    below a line at a time; None draws the page at rest.
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -4876,24 +5074,52 @@ class FinishPage(Page):
         self._growth: tuple[tuple, float] | None = None
         # The places the rows below the podium measure their column by.
         self.rest_places: list[int] | range = REST_PLACES
+        self.arrival_ms: float | None = None
+
+    def plan(self, area: QRectF, d: Finish) -> tuple[float, int, list[Placing]]:
+        """The podium's base row height, the columns below it, and the places they show.
+
+        Below the podium every row keeps REST_PITCH, so the plates (what
+        the stands match to the track) stay readable. A long result takes
+        room from the podium, then opens a third column; only past that
+        (more than 27 places) does it leave off its last places.
+        """
+        u = self.u
+        rest = d.placings[3:]
+        for big, cols in FINISH_PLANS:
+            big_h = big * u
+            room = area.bottom() - area.y() - 3 * big_h - 30 * u
+            per_col = max(1, int(room // (REST_PITCH * u)))
+            if math.ceil(len(rest) / cols) <= per_col:
+                break
+        return big, cols, rest[: cols * per_col]
+
+    def turn_rows(self, area: QRectF) -> int:
+        """The lines the result comes in by: each podium row, then each line of the rows below."""
+        _big, cols, rest = self.plan(area, self.data)
+        return len(self.data.placings[:3]) + math.ceil(len(rest) / cols)
+
+    def _arriving(self, p: QPainter, slot: int) -> bool:
+        """Whether line ``slot`` has begun to come in; when it has and is still coming,
+        the painter is set for it (``turn_arriving``) and the caller restores it."""
+        if self.arrival_ms is None:
+            return True
+        k = scorebug.intro_row(self.arrival_ms, slot)
+        if k <= 0:
+            return False
+        self.turn_arriving(p, k)
+        return True
+
+    def _arrived(self, p: QPainter) -> None:
+        if self.arrival_ms is not None:
+            p.restore()
 
     def paint(self, p: QPainter, area: QRectF) -> None:
         d: Finish = self.data
         u = self.u
         podium = d.placings[:3]
-        rest = d.placings[3:]
         y = area.y()
-        # Below the podium every row keeps REST_PITCH, so the plates (what
-        # the stands match to the track) stay readable. A long result takes
-        # room from the podium, then opens a third column; only past that
-        # (more than 27 places) does it leave off its last places.
-        for big, cols in FINISH_PLANS:
-            big_h = big * u
-            room = area.bottom() - y - 3 * big_h - 30 * u
-            per_col = max(1, int(room // (REST_PITCH * u)))
-            if math.ceil(len(rest) / cols) <= per_col:
-                break
-        rest = rest[: cols * per_col]
+        big, cols, rest = self.plan(area, d)
         decided = d.header.status in DECIDED
         self.rest_places = [pl.place for pl in rest] if decided and rest else REST_PLACES
         key = (area.width(), area.height(), u, self.rider_label, d)
@@ -4903,7 +5129,8 @@ class FinishPage(Page):
         self.g = g = self._growth[1]
         big_h = big * u * g
         teams = any(pl.entry.color for pl in podium)
-        entry = self.podium_rect(area, y, big, g, teams)
+        totals = [pl.total for pl in podium]
+        entry = self.podium_rect(area, y, big, g, teams, totals)
         self.team_fill = TEAM_FILL
         podium_scale = self.entry_scale(
             [pl.entry for pl in podium],
@@ -4914,7 +5141,10 @@ class FinishPage(Page):
         )
         place_f = t.font(72 * u * g, t.HEAVY, tabular=True)
         dpr = self.devicePixelRatioF()
-        for pl in podium:
+        for i, pl in enumerate(podium):
+            if not self._arriving(p, i):
+                y += big_h
+                continue
             band = self.podium_band(area, y, big, g)
             bar = t.ACCENT.name()
             team_rows.paint_band(p, band, bar, u, slant=t.SLANT, texture=self.texture, dpr=dpr)
@@ -4935,6 +5165,11 @@ class FinishPage(Page):
                 scale=podium_scale,
                 laps=pl.laps,
             )
+            if pl.total:
+                # In the podium's heavy type, the winner's in the accent as "1st" is.
+                cell = band.adjusted(0, 0, -TOTAL_END_PAD * u * g, 0)
+                t.text(p, cell, pl.total, place_f, color, RIGHT)
+            self._arrived(p)
             y += big_h
         if not rest:
             return
@@ -4949,11 +5184,17 @@ class FinishPage(Page):
         # sit beside them rather than at the far end of a bar.
         self.team_fill = 0.0
         scale = self.rest_scale(rest, QRectF(0, y, col_w, rh), teams)
-        for i, pl in enumerate(rest):
-            c, r = divmod(i, per_col)
-            x = area.x() + c * (col_w + gap)
-            ry = y + r * rh
-            self.small_placing(p, QRectF(x, ry, col_w, rh), pl, scale, teams)
+        total_w = self.totals_w([pl.total for pl in rest], self._rest_total_font())
+        for line in range(per_col):
+            if not self._arriving(p, len(podium) + line):
+                continue
+            for c in range(cols):
+                i = c * per_col + line
+                if i < len(rest):
+                    x = area.x() + c * (col_w + gap)
+                    cell = QRectF(x, y + line * rh, col_w, rh)
+                    self.small_placing(p, cell, rest[i], scale, teams, total_w)
+            self._arrived(p)
 
     def podium_band(self, area: QRectF, y: float, big: float, g: float) -> QRectF:
         """A podium row at growth ``g``: from just past the widest podium place to the page's edge."""
@@ -4962,20 +5203,37 @@ class FinishPage(Page):
         left = area.x() + max(t.text_width(ordinal(k), f) for k in (1, 2, 3)) + PLACE_GAP * u * g
         return QRectF(left, y, area.right() - left, (big - 14) * u * g)
 
+    @staticmethod
+    def totals_w(totals: list[str], f: QFont) -> float:
+        """The widest of ``totals`` in ``f``; 0 for a result with none."""
+        return max((t.text_width(s, f) for s in totals if s), default=0.0)
+
     def podium_rect(
-        self, area: QRectF, y: float, big: float, g: float, teams: bool = False
+        self,
+        area: QRectF,
+        y: float,
+        big: float,
+        g: float,
+        teams: bool = False,
+        totals: list[str] | None = None,
     ) -> QRectF:
         """A podium entry at growth ``g``: its row less a margin, clear of the bar at its largest.
 
         The entry fills its row less a margin, so the podium's plates are
-        a size with the names beside them.
+        a size with the names beside them. With ``totals``, the entry ends
+        TOTAL_GAP short of the widest of them, so a name gives way to a
+        total and never the reverse.
         """
         u = self.u
         band = self.podium_band(area, y, big, g)
         h = (big - 28) * u * g
         lead = self.bar_lead(band.height(), h, 64 * u * g, teams)
         x = band.x() + lead
-        return QRectF(x, y + 7 * u * g, max(0.0, band.right() - ROW_END_PAD * u - x), h)
+        right = band.right() - ROW_END_PAD * u
+        total_w = self.totals_w(totals or [], t.font(72 * u * g, t.HEAVY, tabular=True))
+        if total_w:
+            right = band.right() - (TOTAL_END_PAD + TOTAL_GAP) * u * g - total_w
+        return QRectF(x, y + 7 * u * g, max(0.0, right - x), h)
 
     def growth(
         self,
@@ -4990,12 +5248,12 @@ class FinishPage(Page):
 
         The podium and the rows below it share the page as a result of
         FINISH_FILL_LEAST places would, and grow as one while every name
-        on the page fits whole at its size and the rows below the podium
-        are no shorter than at the base sizes; a result that needs the
-        smaller podium or a third column is set at its base sizes. Only a
-        decided result grows: a Win-and-Out shows its places here as the
-        bells decide them, and sized by the places so far it would step
-        down with every bell.
+        on the page fits whole at its size, beside its total, and the
+        rows below the podium are no shorter than at the base sizes; a
+        result that needs the smaller podium or a third column is set at
+        its base sizes. Only a decided result grows: a Win-and-Out shows
+        its places here as the bells decide them, and sized by the places
+        so far it would step down with every bell.
         """
         u = self.u
         if (big, cols) != FINISH_PLANS[0] or d.header.status not in DECIDED:
@@ -5009,6 +5267,7 @@ class FinishPage(Page):
         per_col = max(1, math.ceil(len(rest) / cols))
         teams = any(pl.entry.color for pl in podium)
         rest_teams = any(pl.entry.color for pl in alone)
+        totals = [pl.total for pl in podium]
 
         def rest_h(g: float) -> float:
             below = area.bottom() - area.y() - (3 * big + 30) * u * g
@@ -5023,7 +5282,7 @@ class FinishPage(Page):
             whole = (
                 self.entry_scale(
                     [pl.entry for pl in podium],
-                    self.podium_rect(area, 0, big, g, teams),
+                    self.podium_rect(area, 0, big, g, teams, totals),
                     64 * u * g,
                     False,
                     laps=[pl.laps for pl in podium],
@@ -5049,6 +5308,10 @@ class FinishPage(Page):
     def _rest_place_font(self) -> QFont:
         return t.font(38 * self.u * self.g, t.BOLD, tabular=True)
 
+    def _rest_total_font(self) -> QFont:
+        """A total below the podium: heavy, as the podium's are, at the rows' size."""
+        return t.font(38 * self.u * self.g, t.HEAVY, tabular=True)
+
     def rest_band(self, r: QRectF) -> QRectF:
         """The row below the podium in the slot ``r``: past the widest place, to the column's end."""
         f = self._rest_place_font()
@@ -5061,9 +5324,11 @@ class FinishPage(Page):
         """One scale for the rows below the podium in slots like ``r``.
 
         A row tied onto the podium has a bar, so less room for its name;
-        the scale suits it as well as the rows without one.
+        the scale suits it as well as the rows without one. Every name is
+        measured beside the widest total below the podium.
         """
         u = self.u * self.g
+        total_w = self.totals_w([pl.total for pl in rest], self._rest_total_font())
         scale = 1.0
         for barred in (False, True):
             rows = [pl for pl in rest if (pl.place <= 3) == barred]
@@ -5072,7 +5337,7 @@ class FinishPage(Page):
                     scale,
                     self.entry_scale(
                         [pl.entry for pl in rows],
-                        self._small_name_rect(r, teams, barred),
+                        self._small_name_rect(r, teams, barred, total_w),
                         38 * u,
                         False,
                         laps=[pl.laps for pl in rows],
@@ -5080,11 +5345,14 @@ class FinishPage(Page):
                 )
         return scale
 
-    def _small_name_rect(self, r: QRectF, teams: bool = False, barred: bool = False) -> QRectF:
+    def _small_name_rect(
+        self, r: QRectF, teams: bool = False, barred: bool = False, total_w: float = 0.0
+    ) -> QRectF:
         """A row's entry below the podium: clear of its bar when ``barred``.
 
         Without a bar the entry stands REST_LEAD from the row's square
-        left end and runs to REST_END_PAD from its rounded right end.
+        left end and runs to REST_END_PAD from its rounded right end. With
+        a total ``total_w`` wide, it ends TOTAL_GAP short of the total.
         """
         u = self.u * self.g
         band = self.rest_band(r)
@@ -5095,10 +5363,18 @@ class FinishPage(Page):
         else:
             x = band.x() + REST_LEAD * u
             end = REST_END_PAD * u
+        if total_w:
+            end = (TOTAL_END_PAD + TOTAL_GAP) * u + total_w
         return QRectF(x, r.y() + 6 * u, max(0.0, band.right() - end - x), h)
 
     def small_placing(
-        self, p: QPainter, r: QRectF, pl: Placing, scale: float, teams: bool = False
+        self,
+        p: QPainter,
+        r: QRectF,
+        pl: Placing,
+        scale: float,
+        teams: bool = False,
+        total_w: float = 0.0,
     ) -> None:
         u = self.u * self.g
         band = self.rest_band(r)
@@ -5123,13 +5399,17 @@ class FinishPage(Page):
         )
         self.entry_line(
             p,
-            self._small_name_rect(r, teams, podium),
+            self._small_name_rect(r, teams, podium, total_w),
             pl.entry,
             38 * u,
             two_line_names=False,
             scale=scale,
             laps=pl.laps,
         )
+        if pl.total:
+            cell = QRectF(band.x(), r.y(), band.width() - TOTAL_END_PAD * u, r.height())
+            ink = t.ACCENT if pl.place == 1 else t.TEXT
+            t.text(p, cell, pl.total, self._rest_total_font(), ink, RIGHT)
 
 
 # The closest the Between page sets two lines of names: the pitch of a

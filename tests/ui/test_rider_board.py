@@ -3232,3 +3232,254 @@ def test_a_total_under_a_chip_an_undo_removes_fades_back_in(qtbot, monkeypatch, 
     full = next(i for i, op in enumerate(shown) if op >= 1)
     assert (full + 1) * 16 <= UNVEIL_MS + 16, shown
     assert all(b >= a for a, b in zip(shown, shown[1:], strict=False)), shown
+
+
+# A decided Points Race's result -------------------------------------------
+
+
+def decided(data: P.Standings, status: str = "Provisional") -> P.Standings:
+    """``data`` decided, carrying its result as the feed builds it: each place with its total."""
+    header = replace(data.header, status=status)
+    placings = [P.Placing(r.rank, r.entry, total=P.total_text(r.total)) for r in data.rows]
+    return replace(data, header=header, result=P.Finish(header, placings))
+
+
+def deciding(prev: P.Standings) -> P.Standings:
+    """The final sprint, deciding the race: rider 2 takes the lead and rider 4 passes rider 3."""
+    return decided(scored(prev, {2: 5, 4: 3}))
+
+
+def result_shown(at: dict) -> bool:
+    """Whether a frame draws the result page and not the table."""
+    return "1st" in at and "TOTAL" not in at
+
+
+def turned_at(page) -> float:
+    """When the board turns from the decided table to its result: a beat after the plays end."""
+    return page._queue.ended_at(page.clock.now()) + scorebug.RESULT_BEAT_MS
+
+
+def result_end(page) -> float:
+    """How long the turn to the result takes, from its start."""
+    rows = page._result_page().turn_rows(page.margin_rect())
+    return scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(rows)
+
+
+def frame_of(w, drawn) -> dict:
+    drawn.clear()
+    w.grab()
+    return {s: (r, px, c) for s, r, px, c in drawn}
+
+
+def test_the_result_gives_each_place_its_total_and_the_names_give_way(qtbot, monkeypatch):
+    """Each place's total stands at its row's end, the winner's in the
+    accent as "1st" is, and drawn whole; a name long enough to reach it is
+    set smaller or cut first, so it ends clear of the total. The result
+    shows the total alone, none of the table's other figures."""
+    from madtracker.board import theme as t
+
+    marks = record_paint(monkeypatch)
+    data = decided(table(12, long=True))
+    render(qtbot, "sprint_points", data)
+    strings_drawn = [s for s, *_ in marks]
+    assert {"TOTAL", "SPRINT PTS", "LAPS"}.isdisjoint(strings_drawn)
+    for row in data.rows:
+        total = P.total_text(row.total)
+        names = [(s, r, f) for s, r, _o, f, *_ in marks if named(s, row.entry.names)]
+        assert names, row.entry.names
+        s, name_rect, name_f = names[0]
+        # Its own row's total: on its line, the nearest to the right of the name.
+        cells = [
+            (r, f)
+            for text, r, _o, f, *_ in marks
+            if text == total
+            and abs(r.center().y() - name_rect.center().y()) < 5
+            and r.right() > name_rect.left()
+        ]
+        assert cells, total
+        rect, f = min(cells, key=lambda c: c[0].right())
+        ink_left = rect.right() - t.text_width(total, f)
+        # The name's room, and so its ink, ends short of the total's ink.
+        assert name_rect.left() + t.text_width(s, name_f) < ink_left, (s, total)
+        assert name_rect.right() < ink_left, (s, total)
+
+
+def test_the_winners_total_is_in_the_accent_and_the_rest_in_the_text_color(qtbot, drawn):
+    from madtracker.board import theme as t
+
+    data = decided(table(9))
+    w = render(qtbot, "sprint_points", data)
+    at = frame_of(w, drawn)
+    totals = [pl.total for pl in data.result.placings]
+    assert at[totals[0]][2] == t.ACCENT.name()
+    assert at[totals[1]][2] == t.TEXT.name() and at[totals[-1]][2] == t.TEXT.name()
+
+
+def test_a_result_without_totals_measures_its_names_as_before(qtbot):
+    """A race placed at the line has no totals, so its entries have the room they always had."""
+    from PySide6.QtCore import QRectF
+
+    from madtracker.board.pages import FinishPage
+
+    page = FinishPage()
+    qtbot.addWidget(page)
+    area = QRectF(0, 0, 1800, 900)
+    for g in (1.0, 1.3):
+        bare = page.podium_rect(area, 0, 136, g)
+        assert page.podium_rect(area, 0, 136, g, totals=["", "", ""]) == bare
+        assert page.podium_rect(area, 0, 136, g, totals=["15", "8", "8"]).right() < bare.right()
+    r = QRectF(0, 0, 800, 72)
+    assert page._small_name_rect(r) == page._small_name_rect(r, total_w=0.0)
+    assert page._small_name_rect(r, total_w=40.0).right() < page._small_name_rect(r).right()
+
+
+def test_the_final_sprint_plays_then_the_table_turns_to_the_result(qtbot, drawn):
+    """The deciding sprint plays on the table as any sprint does; the
+    table holds RESULT_BEAT_MS once it ends, clears top to bottom, and
+    the result comes in a line at a time, the podium first. It rests as a
+    fresh board of the same payload draws it."""
+    prev = table(9)
+    data = deciding(prev)
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", data)
+    page = w.pages["sprint_points"]
+    at = frame(w, clock, drawn, 100)
+    assert "+5" in at and not result_shown(at)
+    frame(w, clock, drawn, SETTLED)
+    assert not page.scoring_now()
+    start = turned_at(page)
+    assert SETTLED - 50 <= start - scorebug.RESULT_BEAT_MS <= SETTLED
+    held = frame(w, clock, drawn, start - 1)
+    assert "TOTAL" in held and "1st" not in held
+    held_img = w.grab().toImage()
+    clock.advance(1)
+    assert w.grab().toImage() == held_img, "the clear starts from the table as it held"
+    # The table is gone, and the podium is coming in before the lines below it start.
+    at = frame(w, clock, drawn, start + scorebug.INTRO_CLEAR_MS + 100)
+    assert "1st" in at and "TOTAL" not in at and "4th" not in at
+    frame(w, clock, drawn, start + result_end(page) + 16)
+    assert not page._resulting(clock.now())
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+
+def test_the_tv_and_preview_turn_to_the_result_together(qtbot):
+    """Both boards turn from the plays' end, not from when each paints: a
+    board first painted partway through the turn shows the frame the
+    other does."""
+    from madtracker.board.motion import ManualClock
+    from madtracker.board.window import ScoreboardWindow
+
+    prev = table(9)
+    clock = ManualClock()
+    boards = []
+    for _ in range(2):
+        w = ScoreboardWindow("Test Velodrome", "Test Event")
+        qtbot.addWidget(w)
+        w.resize(1920, 1080)
+        w.set_layout("sprint_points", prev)
+        w.set_clock(clock)
+        w.grab()
+        boards.append(w)
+    for w in boards:
+        w.set_layout("sprint_points", deciding(prev))
+    tv, preview = boards
+    page = tv.pages["sprint_points"]
+    for at in range(0, 2400, 16):
+        clock.advance(at - clock.now())
+        tv.grab()
+    start = turned_at(page)
+    for at in (start + 40, start + scorebug.INTRO_CLEAR_MS + 200, start + 900):
+        clock.advance(at - clock.now())
+        assert tv.grab().toImage() == preview.grab().toImage(), at
+    clock.advance(start + result_end(page) + 50 - clock.now())
+    assert tv.grab().toImage() == preview.grab().toImage()
+
+
+def test_mark_final_mid_play_lets_the_play_end_then_turns_on_time(qtbot, drawn):
+    """Mark Final 300 ms into the deciding play changes the stamp alone:
+    every chip still plays, and the turn comes when it would have."""
+    prev = table(9)
+    data = deciding(prev)
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", data)
+    page = w.pages["sprint_points"]
+    frame(w, clock, drawn, 300)
+    final = decided(replace(data, scored=None), "Final")
+    w.set_layout("sprint_points", final)
+    assert page.scoring_now()
+    at = frame(w, clock, drawn, scorebug.STEP_GAP_MS + 100)
+    assert "+3" in at and not result_shown(at)
+    frame(w, clock, drawn, SETTLED)
+    start = turned_at(page)
+    assert SETTLED - 50 <= start - scorebug.RESULT_BEAT_MS <= SETTLED
+    assert "TOTAL" in frame(w, clock, drawn, start - 1)
+    frame(w, clock, drawn, start + result_end(page) + 16)
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(final))
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+
+def test_a_status_change_on_the_result_redraws_it_in_place(qtbot, drawn):
+    """Mark Final, or Reopen to Provisional, with the result up changes its stamp alone."""
+    prev = table(9)
+    data = deciding(prev)
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", data)
+    page = w.pages["sprint_points"]
+    frame(w, clock, drawn, 8000)
+    for status in ("Final", "Provisional"):
+        w.set_layout("sprint_points", decided(replace(data, scored=None), status))
+        at = frame(w, clock, drawn, clock.now() + 16)
+        assert result_shown(at) and not page._resulting(clock.now())
+        assert w.top_bar.header.status == status
+
+
+def test_the_undo_of_the_deciding_sprint_turns_the_result_back_to_the_table(qtbot, drawn):
+    """The result clears and the running table comes in at rest, by the
+    turn the start list turns by; it rests as a fresh board of the table."""
+    prev = table(9)
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", deciding(prev))
+    page = w.pages["sprint_points"]
+    frame(w, clock, drawn, 8000)
+    # The page alone: the top bar's status changes with the Undo, as it should.
+    shown = page.grab().toImage()
+    back = replace(copy.deepcopy(prev), scored=None)
+    w.set_layout("sprint_points", back)
+    assert page.grab().toImage() == shown, "the turn starts from the result as it stood"
+    at = frame(w, clock, drawn, 8000 + scorebug.INTRO_CLEAR_MS + scorebug.INTRO_FADE_MS)
+    assert "TOTAL" in at and "1st" not in at
+    frame(w, clock, drawn, 8000 + scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(9) + 16)
+    assert not page.scoring_now()
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(back))
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+
+def test_a_correction_with_the_result_up_redraws_the_result(qtbot, drawn):
+    """A decided race corrected and still decided shows its new result at once, with no table."""
+    prev = table(9)
+    data = deciding(prev)
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", data)
+    frame(w, clock, drawn, 8000)
+    fixed = copy.deepcopy(replace(data, scored=None, result=None))
+    fixed.rows[0].total += 1
+    fixed = decided(fixed)
+    w.set_layout("sprint_points", fixed)
+    at = frame(w, clock, drawn, 8016)
+    assert result_shown(at) and fixed.result.placings[0].total in at
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(fixed))
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+
+def test_a_decided_race_shows_its_result_at_once_headless_or_switched_to(qtbot, drawn):
+    """No clock, or a race the board turns to already decided, has no table in view to turn from."""
+    from madtracker.board.motion import ManualClock
+
+    data = decided(table(9))
+    w = render(qtbot, "sprint_points", data)
+    assert result_shown(frame_of(w, drawn))
+    w = render(qtbot, "pre_race", start_list(9))
+    w.set_clock(ManualClock(1000.0))
+    w.set_layout("sprint_points", replace(data, header=replace(data.header, race_id=7)))
+    assert result_shown(frame_of(w, drawn))

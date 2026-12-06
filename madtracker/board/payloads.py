@@ -123,7 +123,11 @@ class Scored:
 
 @dataclass
 class Standings:
-    """Points race and madison table, in the house sheet's column order."""
+    """Points race and madison table, in the house sheet's column order.
+
+    A Points Race's or Tempo Race's table gives way to ``result`` once the
+    officials decide it (``StandingsPage``).
+    """
 
     header: Header
     sprint_count: int
@@ -137,6 +141,10 @@ class Standings:
     # withdrawn while the race runs, who come back at their places on the
     # result, and those given a status after the start, who never do.
     off_track: list[StandingRow] = field(default_factory=list)
+    # A decided Points Race's or Tempo Race's result, placed as a race at
+    # the line is, each place with its total; None while the race runs,
+    # and always for a Madison, whose table stays up as its result.
+    result: "Finish | None" = None
 
 
 @dataclass
@@ -145,6 +153,9 @@ class Placing:
     entry: Entry
     note: str = ""
     laps: int = 0
+    # The total as the board writes it (``total_text``), on a result that
+    # stands on points; empty on a result placed at the line.
+    total: str = ""
 
 
 @dataclass

@@ -42,6 +42,11 @@ REORDER_MS = 500
 # ends, before it glides to a new wording: a glide that started in the
 # frame the rows stopped would read as a second reorder.
 GLIDE_BEAT_MS = 300
+# How long a decided Points Race's or Tempo Race's table holds once its
+# last play ends, before it turns to the result: long enough that the
+# final order reads as settled, so the turn reads as a page of its own
+# rather than the reorder's tail.
+RESULT_BEAT_MS = 500
 # Queue speed while two or more plays wait behind the one playing, so a
 # burst of sprints catches up to the newest totals.
 RUSH = 2.0

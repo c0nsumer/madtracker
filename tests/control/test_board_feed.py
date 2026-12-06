@@ -591,3 +591,74 @@ def test_a_tempo_race_sprint_scores_its_winner(store, make_race, event):
     payload = bf.board_for(s.view(), before=before)[1]
     assert payload.scored == P.Scored("sprint", [("33",)])
     assert {r.entry.bibs[0]: r.total for r in payload.rows}["33"] == 1
+
+
+def placings(result: P.Finish) -> list[tuple[int, str, str, str, int]]:
+    return [(p.place, p.entry.bibs[0], p.total, p.note, p.laps) for p in result.placings]
+
+
+def test_a_decided_points_race_carries_its_result_placed_as_at_the_line(
+    store, make_race, event, house
+):
+    """A Points Race decided shows its result as a race placed at the line
+    does, by the same rules (``finish``): in place order, each with its
+    total as the table writes it, the lap in the total and not beside the
+    name, a withdrawn rider back at its place with the word for it, and a
+    DNF left off. While the race runs there is no result."""
+    ids = ids_of(event)
+    s = live(store, make_race, "points", [7, 12, 33, 19, 9], house.points(2))
+    sprint(s, ids, 12, 7, 33)
+    assert s.act(ids[19], "lap_gained").ok
+    assert s.act(ids[9], "withdrawn").ok
+    _, running = bf.board_for(s.view())
+    assert running.result is None
+    assert s.act(ids[33], "dnf").ok
+    clicks(s, ids, 7, 12, 19)
+    assert s.state == "provisional"
+    layout, payload = bf.board_for(s.view())
+    assert layout == "sprint_points"
+    totals = {r.entry.bibs[0]: P.total_text(r.total) for r in payload.rows}
+    assert placings(payload.result) == [
+        (1, "7", totals["7"], "", 0),
+        (2, "12", totals["12"], "", 0),
+        (3, "19", totals["19"], "", 0),
+        (4, "9", totals["9"], "Withdrawn", 0),
+    ]
+    assert [r.entry.bibs[0] for r in payload.rows] == ["7", "12", "19", "9"]
+    assert payload.result.header == payload.header
+    assert s.mark_final().ok
+    _, payload = bf.board_for(s.view())
+    assert payload.result.header.status == "Final"
+
+
+def test_a_decided_tempo_race_and_a_race_ended_early_carry_their_results(
+    store, make_race, event, house
+):
+    ids = ids_of(event)
+    s = live(store, make_race, "tempo", [7, 12, 33], R.tempo_rules(sprint_count=2))
+    sprint(s, ids, 33, 7)
+    clicks(s, ids, 33, 12, 7)
+    assert s.state == "provisional"
+    _, payload = bf.board_for(s.view())
+    assert placings(payload.result) == [
+        (1, "33", "2", "", 0),
+        (2, "12", "0", "", 0),
+        (3, "7", "0", "", 0),
+    ]
+    s = live(store, make_race, "points", [7, 12, 33, 19], house.points(4))
+    sprint(s, ids, 12, 7, 33)
+    assert s.end_race().ok
+    _, payload = bf.board_for(s.view())
+    assert [p.entry.bibs[0] for p in payload.result.placings[:3]] == ["12", "7", "33"]
+    assert s.undo().ok
+    assert bf.board_for(s.view())[1].result is None
+
+
+def test_a_decided_madison_carries_no_result(store, make_race, house):
+    """The Madison's table stays up as its result."""
+    s = live(store, make_race, "madison", [3, 24, 5, 36, 8, 12], house.madison(1), teams=TEAMS)
+    for team in s.roster.ids:
+        assert s.click(team).ok
+    assert s.state == "provisional"
+    layout, payload = bf.board_for(s.view())
+    assert layout == "madison" and payload.result is None
