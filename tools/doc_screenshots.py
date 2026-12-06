@@ -73,7 +73,7 @@ SMALL = (
     ),
     (
         "board_sprint.png",
-        "scoreboard-sprint-result.png",
+        "scoreboard-sprint-points.png",
         "The scoreboard as a sprint's points land on the totals",
         "The scoreboard partway through the Madison's second sprint, its points dropping"
         " onto the teams' totals.",

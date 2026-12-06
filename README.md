@@ -33,7 +33,7 @@ The scoreboard on the second display at 1920 by 1080, after the second sprint of
 <table>
 <tr>
 <td valign="top"><a href="docs/images/scoreboard-elimination.png"><img src="docs/images/scoreboard-elimination.png" alt="The scoreboard as a rider is eliminated" width="400"></a><br>The scoreboard during an Elimination.</td>
-<td valign="top"><a href="docs/images/scoreboard-sprint-result.png"><img src="docs/images/scoreboard-sprint-result.png" alt="The scoreboard's sprint result card" width="400"></a><br>The scoreboard briefly shows sprint results mid-race.</td>
+<td valign="top"><a href="docs/images/scoreboard-sprint-points.png"><img src="docs/images/scoreboard-sprint-points.png" alt="The scoreboard as a sprint's points land on the riders' totals" width="400"></a><br>The scoreboard as a sprint's points land, mid-race.</td>
 </tr>
 <tr>
 <td valign="top"><a href="docs/images/scoreboard-madison-two-teams.png"><img src="docs/images/scoreboard-madison-two-teams.png" alt="The scoreboard showing a two-team Madison's standings" width="400"></a><br>A Madison with two teams; one custom and one by color. Row size scales automatically.</td>
@@ -144,7 +144,7 @@ The setup, test, and lint commands are in [Building](docs/building.md), along wi
 
 MadTracker is developed by Steve Vigneau ([nuxx.net](https://nuxx.net)), with Claude Code, an AI coding tool.
 
-This project would not have been possible without the partnership with Glenn OConner, the current scoring wizard at Mad Track Arena. An additional thank-you to Kevin Morrison, whose feedback on scoring methodology guided and polished MadTracker getting it ready for initial release. Visual enhancements to the scoreboard originated with PR #1 contributed by @fredfhammer.
+This project would not have been possible without the partnership with Glenn OConner, the current scoring wizard at Mad Track Arena. An additional thank-you to Kevin Morrison, whose feedback on scoring methodology guided and polished MadTracker getting it ready for initial release. Visual enhancements to the scoreboard originated with [PR #1](https://github.com/c0nsumer/madtracker/pull/1) contributed by [@fredfhammer](https://github.com/fredfhammer).
 
 It's built on these open-source components:
 
