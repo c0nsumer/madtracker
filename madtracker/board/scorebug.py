@@ -1,7 +1,10 @@
 """The score sequence for the standings tables: when each total changes.
 
 A play is one sprint's score changes. Each rider's or team's points slam
-onto its total, hold, and the new total rises in. A sprint's steps start
+onto its total, hold, and the new total rises in. The row's other figures
+(sprint points, laps, penalty) crossfade to their new values as the chip
+slams, so the cause shows with the chip and the total stays the one loud
+move. A sprint's steps start
 STEP_GAP_MS apart in sprint order, each on its own whole timeline, so
 several chips stand on the board at once. The rows reorder only after
 the last total has landed. A quiet play is a change with no new scoring to play (an
@@ -13,7 +16,7 @@ timing only, with no painting, so the rules are tested without a display.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from madtracker.board.motion import ease_in_out, ease_out, phase
 from madtracker.board.payloads import MINUS
@@ -26,6 +29,10 @@ RING_MS = 320
 SHEEN_MS = 420
 SWAP_AT_MS = 800
 SWAP_MS = 280
+# How long a row's other figures take to crossfade, from its step's start.
+# They have changed by the time the slam and its ring settle, well before
+# the new total rises in at SWAP_AT_MS.
+SIDE_FADE_MS = 300
 # How far apart a play's steps start. Each step keeps its whole timeline,
 # so a step's chip is as readable as when it plays alone, and a sprint's
 # new totals come in a beat apart rather than one after another.
@@ -82,9 +89,8 @@ class Play:
 
 @dataclass(frozen=True)
 class Frame:
-    # What each cell shows: the old value until its step's swap starts.
+    # What each TOTAL cell shows: the old value until its step's swap starts.
     totals: dict[Key, int]
-    laps: dict[Key, int]
     # Ms into the key's step, while its chip or swap shows, in step order,
     # so a later chip draws over an earlier one's ring and sheen.
     chips: dict[Key, float]
@@ -92,6 +98,8 @@ class Frame:
     rows: dict[Key, float]
     # How far a quiet play's figures have crossfaded from old to new, 0..1.
     fade: float = 1.0
+    # How far each step's other figures have crossfaded from old to new, 0..1.
+    sides: dict[Key, float] = field(default_factory=dict)
 
 
 def intro_ms(rows: int) -> float:
@@ -123,19 +131,18 @@ def _frame_at(play: Play, t: float) -> Frame:
     if play.quiet:
         return _quiet_frame_at(play, t)
     totals: dict[Key, int] = {}
-    laps: dict[Key, int] = {}
     chips: dict[Key, float] = {}
+    sides: dict[Key, float] = {}
     for i, step in enumerate(play.steps):
         local = t - i * STEP_GAP_MS
-        landed = local >= SWAP_AT_MS
-        totals[step.key] = step.new if landed else step.old
-        laps[step.key] = step.new_laps if landed else step.old_laps
+        totals[step.key] = step.new if local >= SWAP_AT_MS else step.old
+        sides[step.key] = ease_in_out(phase(local, 0, SIDE_FADE_MS))
         if 0 <= local < SWAP_AT_MS + SWAP_MS:
             chips[step.key] = local
     k = ease_out(phase(t, _reorder_at(play), REORDER_MS))
     after = {key: i for i, key in enumerate(play.after)}
     rows = {key: i + (after.get(key, i) - i) * k for i, key in enumerate(play.before)}
-    return Frame(totals, laps, chips, rows)
+    return Frame(totals, chips, rows, sides=sides)
 
 
 def _quiet_frame_at(play: Play, t: float) -> Frame:
@@ -145,10 +152,10 @@ def _quiet_frame_at(play: Play, t: float) -> Frame:
     """
     k = ease_out(phase(t, 0, REORDER_MS))
     totals = {s.key: s.new for s in play.steps}
-    laps = {s.key: s.new_laps for s in play.steps}
+    sides = dict.fromkeys(totals, k)
     after = {key: i for i, key in enumerate(play.after)}
     rows = {key: i + (after.get(key, i) - i) * k for i, key in enumerate(play.before)}
-    return Frame(totals, laps, {}, rows, k)
+    return Frame(totals, {}, rows, k, sides)
 
 
 class ScoreQueue:

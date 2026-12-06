@@ -7,7 +7,10 @@ import pytest
 from madtracker.board.motion import ease_out
 from madtracker.board.scorebug import (
     REORDER_MS,
+    RING_AT_MS,
+    RING_MS,
     RUSH,
+    SIDE_FADE_MS,
     STEP_GAP_MS,
     SWAP_AT_MS,
     SWAP_MS,
@@ -78,7 +81,6 @@ def test_each_total_lands_at_its_own_steps_swap():
         swap = k * STEP_GAP_MS + SWAP_AT_MS
         assert q.frame(swap - 1).totals[step.key] == step.old
         assert q.frame(swap + 1).totals[step.key] == step.new
-        assert q.frame(swap + 1).laps[step.key] == step.new_laps
 
 
 def test_a_sprint_plays_its_teams_in_order():
@@ -134,9 +136,37 @@ def test_a_one_step_play_keeps_its_timing():
     assert duration(p) == SWAP_AT_MS + SWAP_MS + REORDER_MS == 1580
     q = ScoreQueue()
     q.push(p, now=0)
-    assert q.frame(SWAP_AT_MS - 1).laps[A] == 0
-    assert q.frame(SWAP_AT_MS + 1).laps[A] == 1
+    # The lap figure has crossfaded long before the new total rises in.
+    assert q.frame(SIDE_FADE_MS).sides[A] == 1
+    assert q.frame(SWAP_AT_MS - 1).totals[A] == 0
     assert q.frame(LAND - 1).rows == {B: 0, A: 1}
+
+
+def test_each_rows_other_figures_crossfade_from_its_steps_start():
+    """The sprint points, laps and penalty beside a total change as its chip
+    slams, not as the total lands: each step's crossfade runs from its own
+    start, and a later step's row holds its old figures until then."""
+    p = sprint(4)
+    q = ScoreQueue()
+    q.push(p, now=0)
+    for k, step in enumerate(p.steps):
+        start = k * STEP_GAP_MS
+        if k:
+            assert q.frame(start - 1).sides[step.key] == 0
+        assert 0 < q.frame(start + 100).sides[step.key] < 1
+        assert q.frame(start + SIDE_FADE_MS).sides[step.key] == 1
+        # Still under its chip, with the old total in the cell's place.
+        assert step.key in q.frame(start + SIDE_FADE_MS).chips
+        assert q.frame(start + SIDE_FADE_MS).totals[step.key] == step.old
+    # Done about as the ring settles, well before any total rises in.
+    assert SIDE_FADE_MS <= RING_AT_MS + RING_MS < SWAP_AT_MS
+
+
+def test_a_quiet_plays_figures_all_fade_with_its_slide():
+    q = ScoreQueue()
+    q.push(Play((Step(A, 5, 0, 1, 0),), (A, B), (B, A), quiet=True), now=0)
+    f = q.frame(REORDER_MS / 2)
+    assert f.sides[A] == f.fade == ease_out(0.5)
 
 
 def test_rush_halves_a_sprints_gap():

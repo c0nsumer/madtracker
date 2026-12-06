@@ -2946,10 +2946,9 @@ class StandingsPage(Page):
         """One rider's row at ``y``: band, plate and name, and figures.
 
         ``sprints``, ``laps``, ``penalty`` and ``total`` are the figures in
-        view, which a score change holds at their old values until its new
-        total rises in; ``total`` is None while the change plays on the
-        cell, which then draws it (``total_change``). ``leader`` gives the
-        bar the accent. ``stripe`` is the band's tone, 0 for ROW and 1
+        view, each left out when it is 0 or None; ``total`` is None while a
+        score change plays on the cell, which then draws it
+        (``total_change``). ``leader`` gives the bar the accent. ``stripe`` is the band's tone, 0 for ROW and 1
         for ROW_STRIPE (``row_stripe``).
         """
         u = self.u
@@ -3020,7 +3019,8 @@ class StandingsPage(Page):
     ) -> None:
         """A score change's frame on the rider table, as ``team_play`` draws the Madison's.
 
-        Each row's SPRINT PTS, laps and penalty settle with its new total.
+        Each row's SPRINT PTS, laps and penalty crossfade to their new values
+        as its chip slams (``Frame.sides``), so only the total moves loudly.
         The accent bar stays with the leader the stands saw until the last
         total has risen in, then goes with the new leader as the rows slide.
         """
@@ -3038,27 +3038,31 @@ class StandingsPage(Page):
                 continue
             y = lay.rows_top + frame.rows[k] * lay.rh
             shown = frame.totals.get(k, row.total)
-            # The figures beside the total settle with it.
-            settled = shown == row.total
-            penalty = row.penalty if settled else scene.penalties.get(k, 0)
-            sprints = sprint_points(row) if settled else scene.sprints.get(k, 0)
             total = None if k in frame.chips else (row.status or total_text(shown))
-            laps = frame.laps.get(k, row.laps)
             leader = row.rank == 1 if landed else k in scene.leaders
             stripe = row_stripe(play, k, frame.rows[k])
-            if play.quiet and k in steps:
-                # Only the figures that changed fade; the row itself never dims.
-                self.rider_row(p, area, lay, y, row, leader, 0, 0, 0, None, stripe)
-                pairs = (
-                    (scene.sprints.get(k, 0), sprint_points(row)),
-                    (steps[k].old_laps, steps[k].new_laps),
-                    (scene.penalties.get(k, 0), row.penalty),
-                    (total_text(steps[k].old), total_text(steps[k].new)),
+            step = steps.get(k)
+            if step is None:
+                laps, penalty = row.laps, row.penalty
+                self.rider_row(
+                    p, area, lay, y, row, leader, sprint_points(row), laps, penalty, total, stripe
                 )
-                figures = partial(self.rider_figures, p, area, lay, y, row)
-                fade_figures(p, frame.fade, pairs, figures)
                 continue
-            self.rider_row(p, area, lay, y, row, leader, sprints, laps, penalty, total, stripe)
+            # Only the figures that changed fade; the row itself never dims.
+            pairs = [
+                (scene.sprints.get(k, 0), sprint_points(row)),
+                (step.old_laps, step.new_laps),
+                (scene.penalties.get(k, 0), row.penalty),
+            ]
+            if play.quiet:
+                # A quiet play has no chip, so its total crossfades with the rest.
+                pairs.append((total_text(step.old), total_text(step.new)))
+                total = None
+            self.rider_row(p, area, lay, y, row, leader, 0, 0, 0, total, stripe)
+            figures = partial(self.rider_figures, p, area, lay, y, row)
+            if not play.quiet:
+                figures = partial(figures, total=None)
+            fade_figures(p, frame.sides[k], pairs, figures)
         if clip:
             p.restore()
         x, w = area.x(), lay.cols.rank_w
@@ -3179,10 +3183,9 @@ class StandingsPage(Page):
     ) -> None:
         """One team's row at ``y``: band, riders or team name, and figures.
 
-        ``laps``, ``penalty`` and ``total`` are the figures in view, which a
-        score change holds at their old values until its new total rises
-        in; ``total`` is None while the change plays on the cell, which
-        then draws it (``total_change``).
+        ``laps``, ``penalty`` and ``total`` are the figures in view, each
+        left out when it is 0 or None; ``total`` is None while a score
+        change plays on the cell, which then draws it (``total_change``).
         """
         u = self.u
         e = row.entry
@@ -3358,22 +3361,27 @@ class StandingsPage(Page):
             y = lay.rows_top + frame.rows[k] * pitch
             look = rotation.look(since, i, per_page) if self.rotates() else rotation.NAMES
             shown = frame.totals.get(k, row.total)
-            # The penalty settles with the new total.
-            penalty = row.penalty if shown == row.total else scene.penalties.get(k, 0)
             total = None if k in frame.chips else (row.status or total_text(shown))
-            laps = frame.laps.get(k, row.laps)
-            if play.quiet and k in steps:
-                # Only the figures that changed fade; the row itself never dims.
-                self.team_row(p, area, lay, y, look, row, labels.get(k), 0, 0, None)
-                pairs = (
-                    (steps[k].old_laps, steps[k].new_laps),
-                    (scene.penalties.get(k, 0), row.penalty),
-                    (total_text(steps[k].old), total_text(steps[k].new)),
+            step = steps.get(k)
+            if step is None:
+                self.team_row(
+                    p, area, lay, y, look, row, labels.get(k), row.laps, row.penalty, total
                 )
-                figures = partial(self.team_figures, p, lay, y, row)
-                fade_figures(p, frame.fade, pairs, figures)
                 continue
-            self.team_row(p, area, lay, y, look, row, labels.get(k), laps, penalty, total)
+            # As on the rider table: the laps and penalty crossfade as the
+            # chip slams, and the row itself never dims.
+            pairs = [
+                (step.old_laps, step.new_laps),
+                (scene.penalties.get(k, 0), row.penalty),
+            ]
+            if play.quiet:
+                pairs.append((total_text(step.old), total_text(step.new)))
+                total = None
+            self.team_row(p, area, lay, y, look, row, labels.get(k), 0, 0, total)
+            figures = partial(self.team_figures, p, lay, y, row)
+            if not play.quiet:
+                figures = partial(figures, total=None)
+            fade_figures(p, frame.sides[k], pairs, figures)
         if clip:
             p.restore()
         decided = self.ordinals(scene.end)

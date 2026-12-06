@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor, QFontMetricsF, QImage
 
 from madtracker.board import payloads as P
 from madtracker.board import scorebug
-from ui.board_helpers import record_looks, render, strings
+from ui.board_helpers import faintest, record_looks, record_opacities, render, strings
 
 # Invented riders: thirty distinct names of usual lengths, one surname long.
 FIRSTS = ["Arlo", "Bexa", "Corin", "Dalia", "Emrys", "Fenna"]
@@ -760,16 +760,6 @@ def order(at: dict, indexes: list[int]) -> list[int]:
     return sorted((i for i in indexes if name(i) in at), key=lambda i: at[name(i)][0].center().y())
 
 
-def column(drawn, heading: str) -> dict[int, str]:
-    """The figures right-aligned under ``heading``, by their row's middle."""
-    right = next(r.right() for s, r, *_ in drawn if s == heading)
-    return {
-        round(r.center().y()): s
-        for s, r, *_ in drawn
-        if s != heading and abs(r.right() - right) < 1
-    }
-
-
 # Past the end of a two-rider play: both totals landed and the rows moved.
 SETTLED = scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS + scorebug.SWAP_MS + scorebug.REORDER_MS + 50
 
@@ -892,8 +882,8 @@ def test_a_points_race_lap_and_penalty_slam_and_corrections_stay_quiet(qtbot, dr
     w.set_layout("sprint_points", lapped)
     at = frame(w, clock, drawn, 100)
     assert [c[:3] for c in chips] == [("+20", t.ACCENT.name(), t.ACCENT_INK.name())]
-    # The lap figure changes as the new total rises in.
-    assert "+1" not in at
+    # The lap figure crossfades in as the chip slams, before the new total.
+    assert "+1" in at and "70" not in at
     at = frame(w, clock, drawn, 5000)
     assert "+1" in at and "70" in at and not page.scoring_now()
     chips.clear()
@@ -919,18 +909,102 @@ def test_a_points_race_lap_and_penalty_slam_and_corrections_stay_quiet(qtbot, dr
     assert "−2" in at and "56" in at and "53" not in at
 
 
-def test_sprint_pts_updates_as_the_total_rises_in(qtbot, drawn):
-    from madtracker.board import scorebug
+def under(marks, heading: str, y: float) -> dict[str, float]:
+    """The figures right-aligned under ``heading`` on the row through ``y``, each at its faintest."""
+    right = next(r.right() for s, r, _op in marks if s == heading)
+    return faintest(
+        marks,
+        lambda s, r: s != heading and abs(r.right() - right) < 1 and abs(r.center().y() - y) < 2,
+    )
 
-    prev = table(9)
-    data = scored(prev, {2: 9}, status="After Sprint 3 of 8")
+
+def painted_at(w, clock, marks, at: float) -> list:
+    """What the board paints ``at`` ms on its clock, with each string's opacity."""
+    clock.advance(at - clock.now())
+    marks.clear()
+    w.grab()
+    return list(marks)
+
+
+def row_y(marks, i: int) -> float:
+    return next(r.center().y() for s, r, _op in marks if s == name(i))
+
+
+def test_sprint_pts_crossfade_as_each_chip_slams(qtbot, monkeypatch):
+    """A sprint's SPRINT PTS crossfade quietly in place as each row's chip
+    slams, while its total is still under the chip; a later row keeps its
+    old figure until its own step starts; a figure that does not change is
+    never drawn faint; at rest the table is the board a fresh feed draws."""
+    chips = record_score_chips(monkeypatch)
+    marks = record_opacities(monkeypatch)
+    gap, fade = scorebug.STEP_GAP_MS, scorebug.SIDE_FADE_MS
+    prev = table(12, laps=1)
+    # Riders 0 to 3 place; SPRINT PTS 5, 4, 3, 2 become 10, 7, 5, 3.
+    data = scored(prev, {0: 5, 1: 3, 2: 2, 3: 1}, status="After Sprint 3 of 8")
     w, clock = playing(qtbot, prev)
     w.set_layout("sprint_points", data)
-    frame(w, clock, drawn, 100)
-    y = round(next(r.center().y() for s, r, *_ in drawn if s == name(2)))
-    assert column(drawn, "SPRINT PTS").get(y) == "3"
-    frame(w, clock, drawn, scorebug.SWAP_AT_MS + 10)
-    assert column(drawn, "SPRINT PTS").get(y) == "12"
+    at = painted_at(w, clock, marks, 100)
+    first = under(at, "SPRINT PTS", row_y(at, 0))
+    assert set(first) == {"5", "10"} and all(0 < op < 1 for op in first.values())
+    assert under(at, "SPRINT PTS", row_y(at, 3)) == {"2": 1.0}
+    assert [c[0] for c in chips] == ["+5"]
+    chips.clear()
+    at = painted_at(w, clock, marks, fade)
+    assert under(at, "SPRINT PTS", row_y(at, 0)) == {"10": 1.0}
+    assert "+5" in [c[0] for c in chips] and "65" not in strings(at)
+    at = painted_at(w, clock, marks, 3 * gap + 100)
+    last = under(at, "SPRINT PTS", row_y(at, 3))
+    assert set(last) == {"2", "3"} and all(0 < op < 1 for op in last.values())
+    # Rider 1's lap stands through the play at full strength.
+    for ms in (100, gap + 100, gap + fade, 3 * gap + 100):
+        at = painted_at(w, clock, marks, ms)
+        assert under(at, "LAPS", row_y(at, 1)) == {"+1": 1.0}
+    painted_at(w, clock, marks, 6000)
+    assert not w.pages["sprint_points"].scoring_now()
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+
+def test_a_lap_gained_crossfades_its_laps_figure_as_the_chip_slams(qtbot, monkeypatch):
+    chips = record_score_chips(monkeypatch)
+    marks = record_opacities(monkeypatch)
+    prev = table(12)
+    data = scored(prev, {5: 20}, kind="lap_gained", laps={5: 1})
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", data)
+    at = painted_at(w, clock, marks, 100)
+    laps = under(at, "LAPS", row_y(at, 5))
+    assert set(laps) == {"+1"} and 0 < laps["+1"] < 1
+    assert [c[0] for c in chips] == ["+20"]
+    chips.clear()
+    at = painted_at(w, clock, marks, scorebug.SIDE_FADE_MS)
+    assert under(at, "LAPS", row_y(at, 5)) == {"+1": 1.0}
+    assert chips and "70" not in strings(at)
+    painted_at(w, clock, marks, 5000)
+    assert not w.pages["sprint_points"].scoring_now()
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+
+def test_a_penalty_crossfades_its_figure_as_the_chip_slams(qtbot, monkeypatch):
+    """The first penalty's column and heading stand from the play's start,
+    as the table is laid out for the newest payload; only the figure fades."""
+    chips = record_score_chips(monkeypatch)
+    marks = record_opacities(monkeypatch)
+    prev = table(12)
+    data = scored(prev, {1: -5}, kind="penalty", penalties={1: -5})
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", data)
+    at = painted_at(w, clock, marks, 100)
+    penalty = under(at, "PENALTY", row_y(at, 1))
+    assert set(penalty) == {"−5"} and 0 < penalty["−5"] < 1
+    assert [c[0] for c in chips] == ["−5"]
+    at = painted_at(w, clock, marks, scorebug.SIDE_FADE_MS)
+    assert under(at, "PENALTY", row_y(at, 1)) == {"−5": 1.0}
+    assert "53" not in strings(at)
+    painted_at(w, clock, marks, 5000)
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
+    assert w.grab().toImage() == fresh.grab().toImage()
 
 
 def test_a_rider_scoring_off_the_shown_page_updates_quietly(qtbot, drawn, monkeypatch):

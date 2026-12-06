@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QImage, QPainter
 from madtracker.board import payloads as P
 from madtracker.board import sample, scorebug
 from madtracker.control import formats
-from ui.board_helpers import record_looks, render, strings
+from ui.board_helpers import faintest, record_looks, record_opacities, render, strings
 
 NAMES = dict(sample.GROUP_A + sample.GROUP_B)
 # Color word, then the two riders' bibs, as the demo pairs them.
@@ -1960,11 +1960,93 @@ def test_the_chip_shows_the_change_to_the_total(qtbot, drawn, monkeypatch):
     w.set_layout("madison", data)
     at = frame(w, clock, drawn, 100)
     assert chips[-1] == ("−20", t.OUT.name(), t.TEXT.name())
-    # The lap figure changes as the new total rises in.
-    assert "−1L" not in at
+    # The lap figure crossfades in as the chip slams, before the new total.
+    assert "−1L" in at and "−14" not in at
     at = frame(w, clock, drawn, SETTLED)
     # Black's old 6 is gone; Yellow's 6 stays.
     assert "−14" in at and "−1L" in at and strings(drawn).count("6") == 1
+
+
+def painted_at(w, clock, marks, at: float) -> list:
+    """What the board paints ``at`` ms on its clock, with each string's opacity."""
+    clock.advance(at - clock.now())
+    marks.clear()
+    w.grab()
+    return list(marks)
+
+
+def figures(marks, team: str, total: bool = False) -> dict[str, float]:
+    """The figures on ``team``'s row left of its total, each at its faintest.
+
+    With ``total``, the strings in the TOTAL cell instead. The row's name, laps, and penalty share its middle; the total, its
+    chip, and the old total stand to the row's right edge.
+    """
+    name = next(r for s, r, _op in marks if s == team)
+    y = name.center().y()
+    row = [(s, r) for s, r, _op in marks if abs(r.center().y() - y) < 2]
+    right = max(r.right() for _s, r in row)
+
+    def keep(s: str, r: QRectF) -> bool:
+        # The place stands left of the name.
+        if r.left() <= name.right() or abs(r.center().y() - y) >= 2:
+            return False
+        return (abs(r.right() - right) < 1) == total
+
+    return faintest(marks, keep)
+
+
+@pytest.mark.parametrize(
+    "team,old,new",
+    [("Orange", None, "+1L"), ("Black", "−1L", None)],
+)
+def test_a_lap_gained_crossfades_the_laps_figure_as_the_chip_slams(
+    qtbot, monkeypatch, team, old, new
+):
+    """The laps figure fades from its old value to its new one in place as
+    the chip slams, a figure from blank only fading in and one going to
+    blank only fading out, while the total is still under the chip; the
+    other teams' laps stand at full strength; rest is a fresh board."""
+    chips = record_chips(monkeypatch)
+    marks = record_opacities(monkeypatch)
+    prev = standings(5)
+    data = scored(prev, {team: 20}, kind="lap_gained", laps={team: 1})
+    w, clock = playing(qtbot, prev)
+    w.set_layout("madison", data)
+    at = painted_at(w, clock, marks, 100)
+    row = figures(at, team)
+    assert set(row) == {old, new} - {None} and all(0 < op < 1 for op in row.values())
+    assert [c for c, *_ in chips] == ["+20"]
+    # Red's lap does not change and never dims.
+    assert figures(at, "Red") == {"+1L": 1.0}
+    chips.clear()
+    at = painted_at(w, clock, marks, scorebug.SIDE_FADE_MS)
+    assert figures(at, team) == ({new: 1.0} if new else {})
+    # The total is still under its chip.
+    assert chips
+    total = next(r.total for r in data.rows if r.entry.team == team)
+    assert P.total_text(total) not in figures(at, team, total=True)
+    painted_at(w, clock, marks, SETTLED)
+    assert not w.pages["madison"].scoring_now()
+    assert at_rest_as(qtbot, w, copy.deepcopy(data))
+
+
+def test_a_penalty_crossfades_its_figure_as_the_chip_slams(qtbot, monkeypatch):
+    chips = record_chips(monkeypatch)
+    marks = record_opacities(monkeypatch)
+    prev = standings(5)
+    data = scored(prev, {"Yellow": -5}, kind="penalty")
+    next(r for r in data.rows if r.entry.team == "Yellow").penalty = -5
+    w, clock = playing(qtbot, prev)
+    w.set_layout("madison", data)
+    at = painted_at(w, clock, marks, 100)
+    row = figures(at, "Yellow")
+    assert set(row) == {"−5"} and 0 < row["−5"] < 1
+    assert [c for c, *_ in chips] == ["−5"]
+    at = painted_at(w, clock, marks, scorebug.SIDE_FADE_MS)
+    assert figures(at, "Yellow") == {"−5": 1.0}
+    assert "1" not in figures(at, "Yellow", total=True)
+    painted_at(w, clock, marks, SETTLED)
+    assert at_rest_as(qtbot, w, copy.deepcopy(data))
 
 
 def zero_table(teams: int = 5) -> P.Standings:
