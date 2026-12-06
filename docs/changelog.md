@@ -48,6 +48,7 @@ entry names the version shown in About.
 - Fixed **Mark Final** or **Reopen** clicked while the final sprint plays on the scoreboard cutting the play short. The status changes at once, and every rider's or team's points still play.
 - A scoreboard that is off or showing the logo keeps its motion in time with the preview. Shown again, it shows where the motion stands, so a play that ended while it was out of sight is at rest, and an Elimination's move partway through goes on from where it is.
 - When a Did Not Finish or a Disqualify is an Elimination's first entry, the first rider then put out moves to the red Eliminated card on the scoreboard, as later riders do, instead of appearing there at once.
+- On the Madison scoreboard table, when a race is decided or reopened, the places slide to their new width and fade between "1" and "1st" over half a second once the points have played, instead of the whole table jumping sideways. On both tables, the PENALTY column slides open as the first penalty fades in, and slides shut when it is undone, instead of the figures beside it jumping.
 
 ## 1.1.5 (2026-Oct-30)
 

@@ -1053,8 +1053,7 @@ def test_a_lap_gained_crossfades_its_laps_figure_as_the_chip_slams(qtbot, monkey
 
 
 def test_a_penalty_crossfades_its_figure_as_the_chip_slams(qtbot, monkeypatch):
-    """The first penalty's column and heading stand from the play's start,
-    as the table is laid out for the newest payload; only the figure fades."""
+    """The first penalty's figure fades in under its heading as its column glides open."""
     chips = record_score_chips(monkeypatch)
     marks = record_opacities(monkeypatch)
     prev = table(12)
@@ -1070,6 +1069,82 @@ def test_a_penalty_crossfades_its_figure_as_the_chip_slams(qtbot, monkeypatch):
     assert "53" not in strings(at)
     painted_at(w, clock, marks, 5000)
     fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+
+def heading_right(w, clock, drawn, at: float, heading: str = "SPRINT PTS") -> float:
+    return frame(w, clock, drawn, at)[heading][0].right()
+
+
+def heading_steps(w, clock, drawn, start: float, end: float) -> list[float]:
+    """SPRINT PTS's right edge in each 16 ms frame from ``start`` to ``end``."""
+    from madtracker.board.motion import FRAME_MS
+
+    out, at = [], start
+    while at <= end:
+        out.append(heading_right(w, clock, drawn, at))
+        at += FRAME_MS
+    return out
+
+
+def assert_glides(xs: list[float], start: float, end: float) -> None:
+    """``xs``, one a frame, run from ``start`` to ``end``, some frame strictly
+    between, and no frame more than a fifth of the way: neither ease moves
+    a tenth of the way in 16 ms."""
+    assert xs[0] == pytest.approx(start, abs=0.5) and xs[-1] == pytest.approx(end, abs=0.5)
+    lo, hi = sorted((start, end))
+    assert any(lo + 1 < x < hi - 1 for x in xs)
+    assert max(abs(b - a) for a, b in zip(xs, xs[1:], strict=False)) < (hi - lo) / 5
+
+
+def test_the_first_penalty_glides_its_column_open_and_an_undo_glides_it_shut(
+    qtbot, drawn, monkeypatch
+):
+    """The first penalty opens its column over SIDE_FADE_MS from its step's
+    start: SPRINT PTS and LAPS slide left, headings and figures together,
+    never in one frame, as the PENALTY heading fades in. A second penalty
+    moves nothing. The Undo of both closes it over the quiet move, the
+    heading fading out. Each rests as a fresh board."""
+    looks = record_looks(monkeypatch)
+    prev = table(8)
+    w, clock = playing(qtbot, prev)
+    shut = heading_right(w, clock, drawn, 0)
+    first = scored(prev, {1: -5}, kind="penalty", penalties={1: -5})
+    w.set_layout("sprint_points", first)
+    looks.clear()
+    xs = heading_steps(w, clock, drawn, 0, scorebug.SIDE_FADE_MS + 32)
+    assert any(0 < op < 1 for s, op, _dx in looks if s == "PENALTY")
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(first))
+    drawn.clear()
+    fresh.grab()
+    opened = next(r.right() for s, r, *_ in drawn if s == "SPRINT PTS")
+    assert opened < shut - 100
+    assert_glides(xs, shut, opened)
+    frame(w, clock, drawn, 5000)
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+    second = scored(first, {3: -2}, kind="penalty", penalties={3: -2})
+    w.set_layout("sprint_points", second)
+    steps = heading_steps(w, clock, drawn, 5000, 5000 + scorebug.SIDE_FADE_MS + 32)
+    assert set(steps) == {opened}
+
+    frame(w, clock, drawn, 10000)
+    w.set_layout("sprint_points", replace(copy.deepcopy(prev), scored=None))
+    looks.clear()
+    xs = heading_steps(w, clock, drawn, 10000, 10000 + scorebug.REORDER_MS + 16)
+    assert_glides(xs, opened, shut)
+    assert any(0 < op < 1 for s, op, _dx in looks if s == "PENALTY")
+    frame(w, clock, drawn, 12000)
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(prev))
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+
+def test_a_headless_board_opens_the_penalty_column_at_once(qtbot, drawn):
+    prev = table(8)
+    w = render(qtbot, "sprint_points", prev)
+    first = scored(prev, {1: -5}, kind="penalty", penalties={1: -5})
+    w.set_layout("sprint_points", first)
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(first))
     assert w.grab().toImage() == fresh.grab().toImage()
 
 

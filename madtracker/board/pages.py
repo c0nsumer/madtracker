@@ -2309,18 +2309,20 @@ class Scene(NamedTuple):
 
     ``end`` is the payload the play ends on: a play waiting in the queue
     was built against the one before it, so a frame reads its rows, not
-    the newest payload's. ``places``, ``penalties`` and ``sprints`` (a
-    rider's SPRINT PTS) are each row's as the table stood before the
-    play, ``leaders`` the rows ranked first then, and ``page`` the page
-    it plays on.
+    the newest payload's. ``places`` (each row's rank), ``penalties`` and
+    ``sprints`` (a rider's SPRINT PTS) are each row's as the table stood
+    before the play, ``leaders`` the rows ranked first then, and ``page``
+    the page it plays on. ``penalized`` says whether a PENALTY column
+    stood before the play and stands after it.
     """
 
     end: Standings
-    places: dict[Key, str]
+    places: dict[Key, int]
     penalties: dict[Key, int]
     sprints: dict[Key, int]
     leaders: frozenset[Key]
     page: int
+    penalized: tuple[bool, bool] = (False, False)
 
 
 def place_ink(place: str, leader: bool = True) -> QColor:
@@ -2339,6 +2341,32 @@ def ink_between(a: QColor, b: QColor, k: float) -> QColor:
         round(a.green() + (b.green() - a.green()) * k),
         round(a.blue() + (b.blue() - a.blue()) * k),
     )
+
+
+def between_layouts(a, b, k: float):
+    """Table layout ``a`` ``k`` of the way to ``b``: each length between the two.
+
+    A flag stands where either layout sets it, so a figure in a column
+    that opens or closes draws through the glide and fades as its play
+    says. Fonts and the rest are ``b``'s; the two looks of a table share
+    them. At either end it is that layout itself, so a glide rests on
+    exactly the board a fresh feed draws.
+    """
+    if k <= 0:
+        return a
+    if k >= 1:
+        return b
+    out = []
+    for x, y in zip(a, b, strict=True):
+        if isinstance(x, bool):
+            out.append(x or y)
+        elif isinstance(x, (int, float)):
+            out.append(x + (y - x) * k)
+        elif isinstance(x, tuple) and hasattr(x, "_fields"):
+            out.append(between_layouts(x, y, k))
+        else:
+            out.append(y)
+    return type(b)(*out)
 
 
 def fade_figures(p: QPainter, k: float, pairs, figures) -> None:
@@ -2374,7 +2402,8 @@ class RiderTable(NamedTuple):
 
     A frame of a score change only reads it, so the motion never
     measures text. ``name_rect`` is the first row's name area and
-    ``scale`` the names' shared fit.
+    ``scale`` the names' shared fit. ``pen_k`` is how far the PENALTY
+    column has opened, 0 to 1: its heading's strength as it glides.
     """
 
     head_h: float
@@ -2390,13 +2419,14 @@ class RiderTable(NamedTuple):
     num: QFont
     pad: float
     penalized: bool
+    pen_k: float = 1.0
 
 
 class TurnRow(NamedTuple):
     """A table row as the turn from the start list shows it, and the figures in view."""
 
     row: StandingRow
-    place: str
+    place: int
     laps: int
     penalty: int
     total: str
@@ -2499,6 +2529,12 @@ class StandingsPage(Page):
         # frame of a score change measures nothing.
         self._layout: tuple[tuple, TeamTable] | None = None
         self._rider_layout: tuple[tuple, RiderTable] | None = None
+        # Each table's layouts at the looks its columns glide between (the
+        # places as numbers or ordinals, the PENALTY column closed or open),
+        # worked out once per payload and board size and kept by look; the
+        # layouts above are the ones the last frame drew between them.
+        self._team_looks: tuple[tuple, dict] | None = None
+        self._rider_looks: tuple[tuple, dict] | None = None
         # The clock's time when the rotation last started: a new race
         # starts it over on the names view, and a sprint's new header
         # leaves it running, so the look in view never jumps.
@@ -2521,17 +2557,42 @@ class StandingsPage(Page):
         self._held: float | None = None
         # The turn from the start list while it plays or holds, else None.
         self._turn: Turn | None = None
-        # The table whose look holds while a change of the race's status
-        # alone waits for what plays to end, else None: a race decided or
-        # reopened words its places another way, and the place column
-        # turning to ordinals mid-play would move every row under a chip.
-        self._look: Standings | None = None
+        # How far the Madison's places read as ordinals, 0 for "1" and 1 for
+        # "1st": a decided race words its places another way, in a wider
+        # column. The place column holds its look while anything plays,
+        # since turning it under a chip would move every row, then glides
+        # (``_wording``): from ``_worded_from`` to ``_worded_to`` from
+        # ``_worded_at``, or at rest on ``_worded_to`` while that is None.
+        # ``_worded_from`` is None until the page has a table to word.
+        self._worded_from: float | None = None
+        self._worded_to = 0.0
+        self._worded_at: float | None = None
+        # The wording the newest payload asks for, and when it first asked.
+        self._wording_wanted = 0.0
+        self._wording_asked = 0.0
+        # When the turn from the start list last ended with nothing to play
+        # behind it, so a glide waiting on it starts from that moment.
+        self._turn_ended = -math.inf
+        # What the frame in paint draws: how far the places read as
+        # ordinals, and how far the PENALTY column has opened, 0 to 1.
+        self._worded = 0.0
+        self._pen_open = 0.0
 
     def now(self) -> float:
         return self.clock.now() if self.clock is not None else 0.0
 
     def set_data(self, data, prev=None) -> None:
+        # The place column's look is brought up to this moment on the table
+        # it showed, then asked for the new one's, so a board that paints
+        # late glides when one that paints at once does.
         now = self.now()
+        self._wording(now)
+        try:
+            self._take(data, prev, now)
+        finally:
+            self._wording(now)
+
+    def _take(self, data, prev, now: float) -> None:
         self._settle(now)
         self.turned_for_score = False
         shown = self.shown_page() if self.data is not None else None
@@ -2541,6 +2602,8 @@ class StandingsPage(Page):
         if fresh:
             self.stop_motion()
             self._rotation_from = now
+            # Another race's table is new to the stands: its places stand as it words them.
+            self._worded_from = None
         else:
             before = (self.since(), self.per_page(), self.page_count())
         super().set_data(data, prev)
@@ -2553,7 +2616,6 @@ class StandingsPage(Page):
             isinstance(prev, (Standings, PreRace)) and prev.header.race_id == data.header.race_id
         )
         if data.scored is not None and same_race:
-            self._look = None
             if isinstance(prev, PreRace):
                 self._turn_from_start_list(data, prev, now)
             elif not self.rotates():
@@ -2589,8 +2651,6 @@ class StandingsPage(Page):
         # points arrive; any other quiet change stops it, so the board
         # never announces points that no longer stand.
         if self._redraw(data, prev):
-            if self._held is not None and self._look is None:
-                self._look = prev
             return
         # Mid-turn the stands have seen no table yet, so there is none to move from.
         turning = self._turn is not None
@@ -2614,7 +2674,6 @@ class StandingsPage(Page):
         self._scenes.clear()
         self._held = None
         self._turn = None
-        self._look = None
 
     def _rebase(self, now: float, since: float, rows: int, pages: int) -> None:
         """Keep the rotation's view, its point in that view, and its page across new paging.
@@ -2671,11 +2730,12 @@ class StandingsPage(Page):
         self._turn = None
         for play in turn.plays:
             self._queue.push(play, turn.release)
+        if not turn.plays:
+            self._turn_ended = turn.release
         if not turn.plays and self._held is not None:
             # Nothing to play: the rotation goes on from the zero table.
             self._rotation_from = turn.release - rotation.resumed(self._held, self.per_page())
             self._held = None
-            self._look = None
 
     def _quiet_now(self, now: float) -> bool:
         """Whether a quiet play is moving."""
@@ -2706,7 +2766,6 @@ class StandingsPage(Page):
         ended = self._queue.ended_at(now)
         resume = rotation.resumed(self._held, self.per_page())
         self._held = None
-        self._look = None
         self._scenes.clear()
         self._rotation_from = (ended if ended is not None else now) - resume
 
@@ -2717,7 +2776,7 @@ class StandingsPage(Page):
         The same rows in the same order, with the same places, figures,
         and statuses, and the same entrants off the track. The status is
         the top bar's stamp; on the Madison's table it also words the
-        places, which ``_look`` holds while a play runs.
+        places, which hold their look while anything plays (``_wording``).
         """
 
         def table(d: Standings) -> tuple:
@@ -2730,9 +2789,123 @@ class StandingsPage(Page):
 
         return isinstance(prev, Standings) and table(prev) == table(data)
 
-    def _table(self) -> Standings:
-        """The payload the table is drawn from: the held look while a play runs, else the newest."""
-        return self._look if self._look is not None else self.data
+    def _worded_at_time(self, t: float) -> float:
+        """How far the places read as ordinals at ``t`` on the glide as it stands."""
+        if self._worded_at is None or self._worded_from is None:
+            return self._worded_to
+        k = ease_out(phase(t, self._worded_at, scorebug.REORDER_MS))
+        return self._worded_from + (self._worded_to - self._worded_from) * k
+
+    def _wording(self, now: float) -> float:
+        """How far the places read as ordinals at ``now``, 0 to 1.
+
+        Only the Madison's table words a decided race's places as ordinals;
+        the rider table's are numbers, decided or not. A change of wording
+        waits while the turn, a play, or a quiet move runs, so the place
+        column keeps its width under every chip and slide, then glides over
+        REORDER_MS with the reorder's ease, from the moment the last of them
+        ended or the status came, whichever is later. With no clock the
+        places stand as the payload words them.
+        """
+        if not isinstance(self.data, Standings):
+            return self._worded_to
+        wanted = 1.0 if self.teams() and self.ordinals(self.data) else 0.0
+        if self.clock is None or self._worded_from is None:
+            self._worded_from = self._worded_to = self._wording_wanted = wanted
+            self._worded_at = None
+            return wanted
+        if wanted != self._wording_wanted:
+            self._wording_wanted, self._wording_asked = wanted, now
+        if wanted != self._worded_to:
+            self._release(now)
+            if self._turn is None and not self._queue.busy(now):
+                ended = self._queue.ended_at(now)
+                start = max(self._wording_asked, self._turn_ended)
+                if ended is not None:
+                    start = max(start, ended)
+                self._worded_from = self._worded_at_time(start)
+                self._worded_to, self._worded_at = wanted, start
+        shown = self._worded_at_time(now)
+        if self._worded_at is not None and now >= self._worded_at + scorebug.REORDER_MS:
+            self._worded_from, self._worded_at = self._worded_to, None
+        return shown
+
+    def _rewording(self, now: float) -> bool:
+        """Whether the place column glides at ``now``, or starts to."""
+        if self.clock is None:
+            return False
+        self._wording(now)
+        return self._worded_at is not None
+
+    def _penalty_shown(self, turn: Turn | None, play: Play | None, frame, scene) -> float:
+        """How far the PENALTY column has opened in this frame, 0 to 1.
+
+        It opens and closes with the motion that gives or takes the
+        column's figure: over a scoring play's crossfade of the figures
+        that change it (SIDE_FADE_MS from its step's start), or over a quiet
+        move, as its figures crossfade. The turn from the start list shows
+        the first play's table before it plays. Otherwise it stands as the
+        payload says.
+        """
+        if turn is not None and turn.plays:
+            scene = self._scenes.get(id(turn.plays[0]))
+            return 1.0 if scene is not None and scene.penalized[0] else 0.0
+        if scene is None or frame is None:
+            return 1.0 if self.penalized() else 0.0
+        was, now_open = scene.penalized
+        if was == now_open:
+            return 1.0 if was else 0.0
+        if play.quiet:
+            k = frame.fade
+        else:
+            ends = {row_key(r): r for r in scene.end.rows}
+            keys = [
+                s.key
+                for s in play.steps
+                if s.key in ends and scene.penalties.get(s.key, 0) != ends[s.key].penalty
+            ] or [play.steps[0].key]
+            k = max(frame.sides.get(key, 0.0) for key in keys)
+        return k if now_open else 1.0 - k
+
+    @staticmethod
+    def glide_layout(corner, worded: float, opened: float):
+        """The layout ``worded`` of the way to ordinal places and ``opened`` to a PENALTY column.
+
+        ``corner(decided, penalized)`` is the table's layout at one of the
+        four looks. Only the lengths the looks differ in move (``between_layouts``),
+        so a frame of a glide measures nothing.
+        """
+
+        def side(decided: bool):
+            if 0 < opened < 1:
+                return between_layouts(corner(decided, False), corner(decided, True), opened)
+            return corner(decided, opened >= 1)
+
+        if 0 < worded < 1:
+            return between_layouts(side(False), side(True), worded)
+        return side(worded >= 1)
+
+    def place(
+        self, p: QPainter, rect: QRectF, rank: int, f: QFont, ink: QColor, worded: float
+    ) -> None:
+        """A place ``worded`` of the way from its number ("1") to its ordinal ("1st").
+
+        The two crossfade in one spot as the place column glides; at rest
+        only one is drawn.
+        """
+        if 0 < worded < 1:
+            # The column is narrower than the ordinal it opens for until the
+            # glide ends; the words stand left-aligned, so they take the
+            # room they need rather than being cut.
+            rect = QRectF(rect.x(), rect.y(), max(rect.width(), self.width()), rect.height())
+        for s, k in ((str(rank), 1.0 - worded), (ordinal(rank), worded)):
+            if k >= 1:
+                t.text(p, rect, s, f, ink)
+            elif k > 0:
+                p.save()
+                p.setOpacity(p.opacity() * k)
+                t.text(p, rect, s, f, ink)
+                p.restore()
 
     def _play_for(
         self, data: Standings, prev: Standings | PreRace, page: int | None = None
@@ -2806,13 +2979,11 @@ class StandingsPage(Page):
         olds: dict[Key, StandingRow] = {}
         if isinstance(prev, PreRace):
             old_order = [row_key(r) for r in data.rows]
-            places = {k: str(i + 1) for i, k in enumerate(old_order)}
+            places = {k: i + 1 for i, k in enumerate(old_order)}
         else:
             olds = {row_key(r): r for r in prev.rows}
             old_order = list(olds)
-            # The rider table words its places as numbers, decided or not.
-            decided = self.teams() and self.ordinals(prev)
-            places = {row_key(r): ordinal(r.rank) if decided else str(r.rank) for r in prev.rows}
+            places = {row_key(r): r.rank for r in prev.rows}
         rows = {row_key(r): r for r in data.rows}
         new_order = list(rows)
         before = [k for k in old_order if k in rows]
@@ -2860,7 +3031,11 @@ class StandingsPage(Page):
         penalties = {k: r.penalty for k, r in olds.items()}
         sprints = {k: sprint_points(r) for k, r in olds.items()}
         leaders = frozenset(k for k, r in olds.items() if r.rank == 1 and not r.status)
-        return play, Scene(data, places, penalties, sprints, leaders, page)
+        penalized = (
+            any(r.penalty for r in olds.values() if not r.status),
+            any(r.penalty for r in data.rows if not r.status),
+        )
+        return play, Scene(data, places, penalties, sprints, leaders, page, penalized)
 
     def teams(self) -> bool:
         return self.data is not None and any(r.entry.color for r in self.sized(self.data).rows)
@@ -2953,7 +3128,9 @@ class StandingsPage(Page):
         return float(self._wake.interval()) if self._wake.isActive() else None
 
     def _busy(self) -> bool:
-        return self.isVisible() and (self.scoring_now() or self.moving_now())
+        return self.isVisible() and (
+            self.scoring_now() or self.moving_now() or self._rewording(self.now())
+        )
 
     def _wake_up(self) -> None:
         if self.isVisible() and self.rotates():
@@ -2962,7 +3139,7 @@ class StandingsPage(Page):
 
     def _schedule(self) -> None:
         """Frames while anything moves, else one timer for the next change's start."""
-        if self._held is not None:
+        if self._held is not None or self._rewording(self.now()):
             self._wake.stop()
             self._ticker.poke()
             return
@@ -2980,10 +3157,13 @@ class StandingsPage(Page):
         u = self.u
         now = self.now()
         self._settle(now)
-        d = self._table()
+        d = self.data
         turn = self._turn if self.clock is not None else None
         play = self._queue.playing(now) if self.clock is not None else None
         scene = self._scenes.get(id(play)) if play is not None else None
+        self._worded = self._wording(now)
+        frame = self._queue.frame(now) if scene is not None else None
+        self._pen_open = self._penalty_shown(turn, play, frame, scene)
         pages, per_page, n, dots = self.paging(d)
         if turn is not None:
             page = min(turn.page, pages - 1)
@@ -2995,7 +3175,7 @@ class StandingsPage(Page):
         bottom = area.bottom() - (PAGE_DOTS_H * u if dots else 0)
         playing = None
         if scene is not None:
-            playing = (play, self._queue.frame(now), scene)
+            playing = (play, frame, scene)
         if self.teams():
             self.team_table(p, area, d, page * per_page, rows, n, bottom, playing, turn)
         else:
@@ -3034,13 +3214,18 @@ class StandingsPage(Page):
         """
         u = self.u
         key = (area.x(), area.y(), area.width(), area.height(), bottom, u, self.rider_label, n, d)
-        if self._rider_layout is None or self._rider_layout[0] != key:
+        if self._rider_looks is None or self._rider_looks[0] != key:
             # A copy, so a payload changed where it stands is not taken for the one measured.
-            self._rider_layout = (
-                (*key[:-1], copy.deepcopy(d)),
-                self.rider_table_layout(area, d, n, bottom),
-            )
-        lay = self._rider_layout[1]
+            self._rider_looks = ((*key[:-1], copy.deepcopy(d)), {})
+        looks = self._rider_looks[1]
+
+        def corner(_decided: bool, penalized: bool) -> RiderTable:
+            if penalized not in looks:
+                looks[penalized] = self.rider_table_layout(area, d, n, bottom, penalized)
+            return looks[penalized]
+
+        lay = self.glide_layout(corner, 0.0, self._pen_open)
+        self._rider_layout = (self._rider_looks[0], lay)
         cols = lay.cols
         if turn is not None:
             self.rider_turn(p, area, lay, rows, turn)
@@ -3081,9 +3266,13 @@ class StandingsPage(Page):
         t.text(p, rect, "SPRINT PTS", lab, t.MUTED, RIGHT)
         rect = QRectF(cols.laps_x, top, cols.laps_w - pad, head_h)
         t.text(p, rect, "LAPS", lab, t.MUTED, RIGHT)
-        if lay.penalized:
+        if lay.penalized and lay.pen_k > 0:
             rect = QRectF(cols.penalty_x - reach, top, cols.penalty_w - pad + reach, head_h)
+            # The heading comes and goes with its column as the column glides open or shut.
+            p.save()
+            p.setOpacity(p.opacity() * lay.pen_k)
             t.text(p, rect, "PENALTY", lab, t.MUTED, RIGHT)
+            p.restore()
         rect = QRectF(cols.total_x, top, cols.total_w - 20 * u, head_h)
         t.text(p, rect, "TOTAL", lab, t.TEXT, RIGHT)
 
@@ -3111,21 +3300,29 @@ class StandingsPage(Page):
                 if i == 0:
                     self.rider_headings(p, area, lay)
                 place_rect = QRectF(area.x(), y, lay.cols.rank_w, lay.rh)
-                t.text(p, place_rect, r.place, lay.place_f, place_ink(r.place, r.leader))
+                place = str(r.place)
+                t.text(p, place_rect, place, lay.place_f, place_ink(place, r.leader))
                 self.rider_row(
                     p, area, lay, y, r.row, r.leader, r.sprints, r.laps, r.penalty, r.total, i % 2
                 )
                 p.restore()
 
-    def rider_table_layout(self, area: QRectF, d: Standings, n: int, bottom: float) -> RiderTable:
-        """The rider table's rows, columns and fonts for this payload on this board."""
+    def rider_table_layout(
+        self, area: QRectF, d: Standings, n: int, bottom: float, penalized: bool | None = None
+    ) -> RiderTable:
+        """The rider table's rows, columns and fonts for this payload on this board.
+
+        ``penalized`` opens the PENALTY column; unless given, it stands as
+        the payload says (``penalized``).
+        """
         u = self.u
         head_h = RIDER_HEAD_H * u
         rows_top = area.y() + head_h + RIDER_HEAD_GAP * u
         # The feed leaves a status row off the board; a page given one
         # prints the status for a total and no figures, so a penalty on it
         # opens no column.
-        penalized = self.penalized()
+        if penalized is None:
+            penalized = self.penalized()
         # Sized on the whole table, the rows off the track included, so
         # their return on the result never steps the page down.
         entries = [r.entry for r in self.sized(d).rows]
@@ -3177,6 +3374,7 @@ class StandingsPage(Page):
             num=t.font(min(RIDER_FIGURE * g, rh * 0.7), t.BOLD, tabular=True),
             pad=24 * g,
             penalized=penalized,
+            pen_k=1.0 if penalized else 0.0,
         )
 
     def rider_row(
@@ -3334,12 +3532,13 @@ class StandingsPage(Page):
         play: Play,
         frame: Frame,
         scene: Scene,
-        decided: bool = False,
+        worded: float = 0.0,
     ) -> None:
         """A play's places, each slot's old place turning to its new one as the rows slide.
 
         The places stay with their slots, ``pitch`` apart from ``top``,
-        each ``w`` by ``h`` from ``x``; ``decided`` words them as ordinals.
+        each ``w`` by ``h`` from ``x``; ``worded`` is how far they read as
+        ordinals (``place``).
         """
         rows = {row_key(r): r for r in scene.end.rows}
         # A quiet play's places turn with its figures, whether or not a row moves.
@@ -3347,20 +3546,22 @@ class StandingsPage(Page):
         for slot in range(min(self.per_page(), len(play.before))):
             rect = QRectF(x, top + slot * pitch, w, h)
             after = rows.get(play.at_after(slot))
-            new = (ordinal(after.rank) if decided else str(after.rank)) if after else ""
-            new_ink = place_ink(new)
+            new = after.rank if after else None
+            new_ink = place_ink(str(new)) if new is not None else t.TEXT
             was = play.at_before(slot)
             old = scene.places.get(was)
             # A place the scene does not hold is drawn as it will stand.
-            old_ink = place_ink(old, was in scene.leaders) if old is not None else new_ink
+            old_ink = place_ink(str(old), was in scene.leaders) if old is not None else new_ink
             if old is None or old == new:
-                t.text(p, rect, new, f, ink_between(old_ink, new_ink, moved))
+                if new is not None:
+                    ink = ink_between(old_ink, new_ink, moved)
+                    self.place(p, rect, new, f, ink, worded)
                 continue
-            for s, ink, k in ((old, old_ink, 1 - moved), (new, new_ink, moved)):
-                if k > 0:
+            for rank, ink, k in ((old, old_ink, 1 - moved), (new, new_ink, moved)):
+                if k > 0 and rank is not None:
                     p.save()
                     p.setOpacity(k)
-                    t.text(p, rect, s, f, ink)
+                    self.place(p, rect, rank, f, ink, worded)
                     p.restore()
 
     def team_table(
@@ -3393,14 +3594,21 @@ class StandingsPage(Page):
         """
         u = self.u
         key = (area.x(), area.y(), area.width(), area.height(), bottom, u, self.rider_label, n, d)
-        if self._layout is None or self._layout[0] != key:
+        if self._team_looks is None or self._team_looks[0] != key:
             # A copy, so a payload changed where it stands is not taken for the one measured.
-            self._layout = (
-                (*key[:-1], copy.deepcopy(d)),
-                self.team_table_layout(area, d, n, bottom),
-            )
-        lay = self._layout[1]
-        ordinals = self.ordinals(d)
+            self._team_looks = ((*key[:-1], copy.deepcopy(d)), {})
+        looks = self._team_looks[1]
+
+        def corner(decided: bool, penalized: bool) -> TeamTable:
+            if (decided, penalized) not in looks:
+                looks[decided, penalized] = self.team_table_layout(
+                    area, d, n, bottom, decided, penalized
+                )
+            return looks[decided, penalized]
+
+        lay = self.glide_layout(corner, self._worded, self._pen_open)
+        self._layout = (self._team_looks[0], lay)
+        worded = self._worded
         if turn is not None:
             self.team_turn(p, area, lay, rows, turn)
             return
@@ -3413,8 +3621,8 @@ class StandingsPage(Page):
             look = rotation.look(since, i, per_page) if self.rotates() else rotation.NAMES
             # The leader in the accent, running or decided, as the winner
             # alone is on the podium page.
-            place = ordinal(row.rank) if ordinals else str(row.rank)
-            t.text(p, QRectF(area.x(), y, lay.rank_w, lay.rh), place, lay.place_f, place_ink(place))
+            rect = QRectF(area.x(), y, lay.rank_w, lay.rh)
+            self.place(p, rect, row.rank, lay.place_f, place_ink(str(row.rank)), worded)
             total = row.status or total_text(row.total)
             label = lay.labels[first + i]
             self.team_row(p, area, lay, y, look, row, label, row.laps, row.penalty, total)
@@ -3530,7 +3738,8 @@ class StandingsPage(Page):
             if k > 0:
                 self.turn_arriving(p, k)
                 rect = QRectF(area.x(), y, lay.rank_w, lay.rh)
-                t.text(p, rect, r.place, lay.place_f, place_ink(r.place, r.leader))
+                ink = place_ink(str(r.place), r.leader)
+                self.place(p, rect, r.place, lay.place_f, ink, self._worded)
                 label = labels.get(row_key(r.row))
                 self.team_row(
                     p, area, lay, y, rotation.NAMES, r.row, label, r.laps, r.penalty, r.total
@@ -3545,12 +3754,10 @@ class StandingsPage(Page):
         stand when nothing plays.
         """
         if not turn.plays:
-            # The rider table words its places as numbers, decided or not.
-            decided = self.teams() and self.ordinals(self._table())
             return [
                 TurnRow(
                     r,
-                    ordinal(r.rank) if decided else str(r.rank),
+                    r.rank,
                     r.laps,
                     r.penalty,
                     r.status or total_text(r.total),
@@ -3569,7 +3776,7 @@ class StandingsPage(Page):
             if k is None:
                 break
             row = ends[k]
-            place = scene.places.get(k, str(row.rank))
+            place = scene.places.get(k, row.rank)
             step = steps.get(k)
             if step is None:
                 figures = (row.laps, row.penalty, row.status or total_text(row.total))
@@ -3640,10 +3847,9 @@ class StandingsPage(Page):
             fade_figures(p, frame.sides[k], pairs, figures)
         if clip:
             p.restore()
-        decided = self.ordinals(scene.end)
         x, w = area.x(), lay.rank_w
         self.play_places(
-            p, x, w, lay.rows_top, pitch, lay.rh, lay.place_f, play, frame, scene, decided
+            p, x, w, lay.rows_top, pitch, lay.rh, lay.place_f, play, frame, scene, self._worded
         )
         for k, ms in frame.chips.items():
             y = lay.rows_top + frame.rows[k] * pitch
@@ -3764,8 +3970,19 @@ class StandingsPage(Page):
             ]
         return shown
 
-    def team_table_layout(self, area: QRectF, d: Standings, n: int, bottom: float) -> TeamTable:
+    def team_table_layout(
+        self,
+        area: QRectF,
+        d: Standings,
+        n: int,
+        bottom: float,
+        decided: bool | None = None,
+        penalized: bool | None = None,
+    ) -> TeamTable:
         """The Madison table's rows, columns and fonts for this payload on this board.
+
+        ``decided`` words the places as ordinals and ``penalized`` opens the
+        PENALTY column; unless given, each stands as the payload says.
 
         The rows share the page down to TEAM_FILL_LEAST rows' worth, each
         page set for a full page's rows. Every column and size is measured
@@ -3784,8 +4001,9 @@ class StandingsPage(Page):
         rh = team_rows.stacked_row_h(bottom - rows_top, n, u, TEAM_FILL_LEAST)
         # A PENALTY column opens only while a placed row carries one, as on
         # the rider table, and a status row opens none.
-        penalized = self.penalized()
-        ordinals = self.ordinals(d)
+        if penalized is None:
+            penalized = self.penalized()
+        ordinals = self.ordinals(d) if decided is None else decided
         # Sized on the whole table, the rows off the track included, so
         # their return on the result never steps the page down.
         whole = self.sized(d).rows

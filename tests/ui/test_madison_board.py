@@ -2659,6 +2659,8 @@ def test_a_status_change_with_a_correction_mid_sequence_shows_at_once(qtbot, dra
     chips.clear()
     frame(w, clock, drawn, scorebug.STEP_GAP_MS + 100)
     assert not chips
+    # The places glide to their ordinals from the moment the status came.
+    frame(w, clock, drawn, 200 + scorebug.REORDER_MS)
     assert at_rest_as(qtbot, w, final)
 
 
@@ -2708,6 +2710,179 @@ def test_a_status_change_that_decides_the_race_mid_sequence_holds_the_places_unt
     frame(w, clock, drawn, 2 * scorebug.STEP_GAP_MS + SETTLED)
     assert not page.scoring_now()
     assert at_rest_as(qtbot, w, ended)
+
+
+ORDINALS = {"1st", "2nd", "3rd", "4th", "5th"}
+# A three-team sprint that keeps the order: its last total lands here, and the play ends.
+THREE_LAND = 2 * scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+
+
+def frames_through(w, clock, drawn, chips, start: float, end: float) -> list[tuple]:
+    """Each 16 ms frame from ``start`` to ``end``: what it draws, and whether a chip
+    shows or anything plays in it."""
+    from madtracker.board.motion import FRAME_MS
+
+    page = w.pages[w.layout_name()]
+    out = []
+    at = start
+    while at <= end:
+        chips.clear()
+        seen = frame(w, clock, drawn, at)
+        out.append((at, seen, bool(chips), page.scoring_now()))
+        at += FRAME_MS
+    return out
+
+
+def assert_glides(xs: list[float], start: float, end: float) -> None:
+    """``xs``, one a frame, run from ``start`` to ``end`` with no cut.
+
+    Some frame stands strictly between the two, and no frame moves more
+    than a fifth of the way: the reorder's ease moves at most three
+    times its mean pace, under a tenth of the way in 16 ms of a 500 ms
+    glide, and the side fade's at most one and a half times, under a
+    tenth of 300 ms.
+    """
+    assert xs[0] == pytest.approx(start, abs=0.5) and xs[-1] == pytest.approx(end, abs=0.5)
+    lo, hi = sorted((start, end))
+    assert any(lo + 1 < x < hi - 1 for x in xs)
+    assert max(abs(b - a) for a, b in zip(xs, xs[1:], strict=False)) < (hi - lo) / 5
+
+
+def name_x(seen: dict) -> float:
+    return seen["Okafor"][0].x()
+
+
+@pytest.mark.parametrize(
+    "decided_by", ["end_race", "final_sprint"], ids=["end race early", "the final sprint"]
+)
+def test_a_race_decided_mid_sprint_holds_its_place_column_then_glides_it_to_ordinals(
+    qtbot, drawn, monkeypatch, decided_by
+):
+    """End Race Early as a sprint plays, or the final sprint itself: under
+    every chip and while the play runs the places stay numbers and every
+    row's left end holds still. Once the play ends the rows' left end, block
+    and names slide right over REORDER_MS as each place crossfades from its
+    number to its ordinal, never in one frame, and the table rests as a
+    fresh board fed the decided payload."""
+    chips = record_chips(monkeypatch)
+    prev = standings(5)
+    changes = {"Red": 5, "Orange": 3, "Yellow": 2}
+    w, clock = playing(qtbot, prev)
+    page = w.pages["madison"]
+    before = name_x(frame(w, clock, drawn, 0))
+    if decided_by == "final_sprint":
+        decided = scored(prev, changes, status="Provisional")
+        w.set_layout("madison", decided)
+        start = 0
+    else:
+        w.set_layout("madison", scored(prev, changes, status="After Sprint 3 of 4"))
+        frame(w, clock, drawn, 300)
+        decided = status_only(scored(prev, changes, status="After Sprint 3 of 4"), "Provisional")
+        w.set_layout("madison", decided)
+        start = 300
+    frames = frames_through(w, clock, drawn, chips, start, THREE_LAND + scorebug.REORDER_MS + 16)
+    assert not page.scoring_now()
+    assert any(chip for _ms, _seen, chip, _playing in frames)
+    for ms, seen, chip, playing_now in frames:
+        if chip or playing_now:
+            assert not ORDINALS & set(seen), ms
+            assert name_x(seen) == before, ms
+    xs = [name_x(seen) for _ms, seen, *_ in frames]
+    fresh = render(qtbot, "madison", copy.deepcopy(decided))
+    drawn.clear()
+    fresh.grab()
+    after = next(r.x() for s, r, *_ in drawn if s == "Okafor")
+    column = next(r.width() for s, r, *_ in drawn if s == "2nd")
+    assert after > before + 100
+    assert_glides(xs, before, after)
+    # Each place crossfades in its spot: midway both words stand, and an
+    # ordinal always has the room it has at rest, so none is cut.
+    assert any({"1", "1st"} <= set(seen) for _ms, seen, *_ in frames)
+    for _ms, seen, *_ in frames:
+        assert all(seen[o][0].width() >= column for o in ORDINALS & set(seen))
+    assert at_rest_as(qtbot, w, copy.deepcopy(decided))
+
+
+@pytest.mark.parametrize("status", ["Provisional", "Final"])
+def test_a_reopened_race_glides_its_place_column_back_to_numbers(qtbot, drawn, monkeypatch, status):
+    """Reopen, or Undo of End Race, with nothing playing: the glide back to
+    numbers starts at once and takes REORDER_MS, and rests as a fresh board."""
+    chips = record_chips(monkeypatch)
+    decided = standings(5, status=status)
+    w, clock = playing(qtbot, decided)
+    before = name_x(frame(w, clock, drawn, 0))
+    running = status_only(decided, "After Sprint 4 of 4")
+    w.set_layout("madison", running)
+    frames = frames_through(w, clock, drawn, chips, 0, scorebug.REORDER_MS + 16)
+    xs = [name_x(seen) for _ms, seen, *_ in frames]
+    assert xs[1] < before
+    fresh = render(qtbot, "madison", copy.deepcopy(running))
+    drawn.clear()
+    fresh.grab()
+    after = next(r.x() for s, r, *_ in drawn if s == "Okafor")
+    assert_glides(xs, before, after)
+    assert any({"1", "1st"} <= set(seen) for _ms, seen, *_ in frames)
+    assert at_rest_as(qtbot, w, copy.deepcopy(running))
+
+
+def test_a_headless_board_words_a_decided_race_at_once(qtbot, drawn):
+    w = render(qtbot, "madison", standings(5))
+    decided = status_only(standings(5), "Provisional")
+    w.set_layout("madison", decided)
+    assert at_rest_as(qtbot, w, copy.deepcopy(decided))
+
+
+def laps_right(seen: dict) -> float:
+    """The right edge of Red's laps figure, the column left of PENALTY."""
+    return seen["+1L"][0].right()
+
+
+def penalized(prev: P.Standings, team: str, points: int) -> P.Standings:
+    data = scored(prev, {team: points}, kind="penalty")
+    row = next(r for r in data.rows if r.entry.team == team)
+    row.penalty += points
+    return data
+
+
+def test_the_first_penalty_glides_its_column_open_and_an_undo_glides_it_shut(
+    qtbot, drawn, monkeypatch
+):
+    """The first penalty opens its column over SIDE_FADE_MS from its step's
+    start, as its figure fades in: the laps to its left slide, never in one
+    frame. A second penalty moves nothing. The Undo of both closes it over
+    the quiet move as the figure fades out. Each rests as a fresh board."""
+    chips = record_chips(monkeypatch)
+    looks = record_looks(monkeypatch)
+    prev = standings(5)
+    w, clock = playing(qtbot, prev)
+    shut = laps_right(frame(w, clock, drawn, 0))
+    first = penalized(prev, "Yellow", -5)
+    w.set_layout("madison", first)
+    frames = frames_through(w, clock, drawn, chips, 0, scorebug.SIDE_FADE_MS + 32)
+    xs = [laps_right(seen) for _ms, seen, *_ in frames]
+    fresh = render(qtbot, "madison", copy.deepcopy(first))
+    drawn.clear()
+    fresh.grab()
+    opened = next(r.right() for s, r, *_ in drawn if s == "+1L")
+    assert opened < shut - 100
+    assert_glides(xs, shut, opened)
+    frame(w, clock, drawn, SETTLED)
+    assert at_rest_as(qtbot, w, copy.deepcopy(first))
+
+    second = penalized(first, "Blue", -2)
+    start = clock.now()
+    w.set_layout("madison", second)
+    frames = frames_through(w, clock, drawn, chips, start, start + scorebug.SIDE_FADE_MS + 32)
+    assert {laps_right(seen) for _ms, seen, *_ in frames} == {opened}
+
+    frame(w, clock, drawn, start + SETTLED)
+    start = clock.now()
+    w.set_layout("madison", quiet(copy.deepcopy(prev)))
+    looks.clear()
+    frames = frames_through(w, clock, drawn, chips, start, start + scorebug.REORDER_MS + 16)
+    assert_glides([laps_right(seen) for _ms, seen, *_ in frames], opened, shut)
+    assert 0 < fades(looks)["−5"] < 1
+    assert at_rest_as(qtbot, w, copy.deepcopy(prev))
 
 
 def test_a_race_switch_mid_sequence_plays_nothing(qtbot, drawn):
