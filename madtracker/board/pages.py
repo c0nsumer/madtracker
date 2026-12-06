@@ -105,6 +105,37 @@ def band_gap(pitch: float, u: float) -> float:
     return min(12 * u, pitch * 0.12)
 
 
+@dataclass
+class Turn:
+    """The start list turning into the table before the race's first score plays.
+
+    The Elimination page turns the same way before its first rider out
+    moves (``EliminationPage._first_out``). ``start`` is the clock's
+    time at the turn and ``picture`` the start
+    list as the board showed it (None when there was none to take).
+    ``rows`` turn on ``page``, the table's page that holds the first
+    play, once the start list has cleared (INTRO_CLEAR_MS). ``plays`` are the score changes that wait
+    for the turn and its hold: they join the queue at ``release``, a time
+    worked out from the turn's start and not from when a board next
+    paints, so the TV and the preview start them at one moment.
+    """
+
+    start: float
+    picture: QPixmap | None
+    rows: int
+    page: int
+    plays: list[Play] = field(default_factory=list)
+
+    @property
+    def release(self) -> float:
+        rows = scorebug.intro_ms(self.rows)
+        return self.start + scorebug.INTRO_CLEAR_MS + rows + scorebug.INTRO_HOLD_MS
+
+    def row_ms(self, now: float) -> float:
+        """Milliseconds into the rows' turn at ``now``; negative while the start list clears."""
+        return now - self.start - scorebug.INTRO_CLEAR_MS
+
+
 class Page(QWidget):
     """Base for one layout: holds the payload, the size unit and how riders are named.
 
@@ -175,6 +206,63 @@ class Page(QWidget):
 
     def paint(self, p: QPainter, area: QRectF) -> None:
         raise NotImplementedError
+
+    # The turn from the start list ---------------------------------------
+
+    def start_list_picture(self) -> QPixmap | None:
+        """The start list the board turns from, as it stands on screen; None from any other page."""
+        outgoing = self.outgoing
+        return outgoing.grab() if isinstance(outgoing, PreRacePage) else None
+
+    def clear_edge(self, cleared: float) -> float:
+        """The top of the soft edge clearing the start list, ``cleared`` of the way down the page."""
+        band = scorebug.INTRO_CLEAR_BAND * self.u
+        return -band + cleared * (self.height() + band)
+
+    def clear_picture(self, p: QPainter, turn: Turn, cleared: float) -> None:
+        """The start list's picture, cleared down to a soft edge ``cleared`` of the way down.
+
+        Above the edge the board is bare; across its INTRO_CLEAR_BAND
+        units the picture comes up from nothing to full; below it the
+        picture stands untouched.
+        """
+        if cleared >= 1 or turn.picture is None:
+            return
+        picture = turn.picture
+        band = scorebug.INTRO_CLEAR_BAND * self.u
+        top = self.clear_edge(cleared)
+        foot = top + band
+        p.save()
+        p.setClipRect(QRectF(0, foot, self.width(), self.height() - foot))
+        p.drawPixmap(QPointF(0, 0), picture)
+        p.restore()
+        if foot <= 0:
+            return
+        # The edge itself: its strip of the picture masked by a gradient, so
+        # the mask costs one strip of the board a frame, not the whole page.
+        dpr = picture.devicePixelRatio()
+        strip = QImage(
+            max(1, math.ceil(self.width() * dpr)),
+            max(1, math.ceil(band * dpr)),
+            QImage.Format.Format_ARGB32_Premultiplied,
+        )
+        strip.setDevicePixelRatio(dpr)
+        strip.fill(Qt.GlobalColor.transparent)
+        q = QPainter(strip)
+        q.drawPixmap(QPointF(0, -top), picture)
+        q.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+        fade = QLinearGradient(0, 0, 0, band)
+        fade.setColorAt(0, QColor(0, 0, 0, 0))
+        fade.setColorAt(1, QColor(0, 0, 0, 255))
+        q.fillRect(QRectF(0, 0, self.width(), band), fade)
+        q.end()
+        p.drawImage(QPointF(0, top), strip)
+
+    def turn_arriving(self, p: QPainter, k: float) -> None:
+        """Saves the painter and sets it for a row or card ``k`` into its turn; the caller restores it."""
+        p.save()
+        p.setOpacity(k)
+        p.translate(scorebug.INTRO_DRIFT * self.u * (1 - k), 0)
 
     # Shared row pieces -------------------------------------------------
 
@@ -1088,6 +1176,9 @@ class ElimMove:
     # Both lists' cells and the red card's look, worked out on the first
     # frame, so a frame measures nothing.
     layout: tuple | None = None
+    # The turn from the start list that comes before the race's first
+    # rider out moves; the move starts as the turn's hold ends.
+    turn: Turn | None = None
 
 
 class EliminationPage(Page):
@@ -1100,7 +1191,8 @@ class EliminationPage(Page):
     bar, since an elimination has no leader, so their names and plates
     have its room; the last-out card's bar is the out color, the one bar
     on the page. With a clock, a rider put out moves from the grid to the
-    red card (``_move_for``); every other change shows at once.
+    red card (``_move_for``), the race's first rider out after the start
+    list clears (``_first_out``); every other change shows at once.
     """
 
     fresh = True
@@ -1137,11 +1229,16 @@ class EliminationPage(Page):
 
         Only for the same race, with exactly one rider more out, that
         rider the new last out and every other rider unchanged, and a
-        last-out card already on screen to replace. The last rider left
-        is the race's end, so it shows at once. Anything else (an Undo, a
-        status, a correction) shows at once too.
+        last-out card already on screen to replace, or the start list
+        before the race's first rider out (``_first_out``). The last rider
+        left is the race's end, so it shows at once. Anything else (an
+        Undo, a status, a correction) shows at once too.
         """
-        if self.clock is None or not isinstance(prev, Elimination):
+        if self.clock is None:
+            return None
+        if isinstance(prev, PreRace):
+            return self._first_out(data, prev, now)
+        if not isinstance(prev, Elimination):
             return None
         last, was = data.last_eliminated, prev.last_eliminated
         if prev.header.race_id != data.header.race_id or last is None or was is None:
@@ -1154,6 +1251,44 @@ class EliminationPage(Page):
         if [e for e in prev.remaining if elim_key(e) != out] != data.remaining:
             return None
         return ElimMove(now, prev, out, self._shown_fresh, self._look())
+
+    def _first_out(self, data: Elimination, prev: PreRace, now: float) -> ElimMove | None:
+        """The turn from the start list, then the move of the race's first rider out.
+
+        Only for the same race, with one rider out who was on the start
+        list, every other rider on it still in, and two riders or more
+        left. The start list clears as the tables' does (``Turn``), and
+        the riders still in come in, the one put out among them, as the
+        page draws a field that size with nobody out yet. They come in a
+        row of the page at a time, top to bottom, cards as rows are, so
+        the list follows the clear down the page. After the hold, the
+        rider moves as every later rider out does.
+        """
+        last = data.last_eliminated
+        if prev.header.race_id != data.header.race_id or last is None or data.eliminated:
+            return None
+        if len(data.remaining) < 2 or prev.roster.count(last) != 1:
+            return None
+        if [e for e in prev.roster if e != last] != data.remaining:
+            return None
+        picture = self.start_list_picture()
+        if picture is None:
+            return None
+        # A page the board has not shown yet has no size of its own; it
+        # takes the start list's, which the board gives it as it turns, so
+        # the rows are counted on the layout the stands will see.
+        self.setGeometry(self.outgoing.geometry())
+        before = Elimination(header=data.header, remaining=list(prev.roster))
+        grid, _side, top = self._areas(self.margin_rect())
+        rows = len(set(self._cell_rows(self._cells(before.remaining, grid, top)[1])))
+        turn = Turn(start=now, picture=picture, rows=rows, page=0)
+        return ElimMove(turn.release, before, elim_key(last), False, self._look(), turn=turn)
+
+    @staticmethod
+    def _cell_rows(cells: list[Cell]) -> list[int]:
+        """Each cell's row on the page, counted from the top."""
+        tops = sorted({round(c.rect.y(), 3) for c in cells})
+        return [tops.index(round(c.rect.y(), 3)) for c in cells]
 
     def moving_now(self) -> bool:
         """Whether a rider put out is moving to the red card."""
@@ -1183,9 +1318,14 @@ class EliminationPage(Page):
     def paint(self, p: QPainter, area: QRectF) -> None:
         d: Elimination = self.data
         grid, side, top = self._areas(area)
+        ms = self.clock.now() - self._move.start if self.moving_now() else None
+        if ms is not None and ms < 0:
+            self._paint_turn(p, grid, side, top)
+            self._shown_fresh = self.fresh
+            return
         self.section_label(p, grid.x(), grid.y(), "Still racing")
-        if self.moving_now():
-            self._paint_move(p, grid, side, top, self.clock.now() - self._move.start)
+        if ms is not None:
+            self._paint_move(p, grid, side, top, ms)
         else:
             for cell in self._cells(d.remaining, grid, top)[1]:
                 self._draw_cell(p, cell)
@@ -1577,13 +1717,7 @@ class EliminationPage(Page):
         count_at = ELIM_LIFT_MS + scorebug.REORDER_MS - ELIM_COUNT_MS
         count = ease_in_out(phase(ms, count_at, ELIM_COUNT_MS))
         card = self._out_card_rect(side)
-        if m.layout is None:
-            m.layout = (
-                *self._cells(m.before.remaining, grid, top),
-                *self._cells(d.remaining, grid, top),
-                self._card_look(card, d.last_eliminated),
-            )
-        old_shape, old, new_shape, new, to_look = m.layout
+        old_shape, old, new_shape, new, to_look = self._move_layout(grid, card, top)
         going = next((c for c in old if c.key == m.out), None)
         if old_shape == new_shape:
             # One shape: each rider slides from the old place to the new.
@@ -1610,12 +1744,25 @@ class EliminationPage(Page):
                 self._draw_cell(p, cell)
             p.restore()
 
-        self._out_label(p, side)
+        first = m.before.last_eliminated is None
         p.save()
-        p.setOpacity(1 - k)
-        self._out_card(p, card, m.before.last_eliminated, m.fresh)
+        if first:
+            # The race's first rider out: the label comes in with its card.
+            p.setOpacity(k)
+        self._out_label(p, side)
         p.restore()
         y = card.bottom() + 56 * u
+        if first:
+            # With no card above it, the count stood at the column's top,
+            # in the card's place: it moves down by the travel's middle,
+            # so the card arriving never passes over it.
+            drop = ease_in_out(phase(ms, 0, ELIM_LIFT_MS + scorebug.REORDER_MS / 2))
+            y = side.y() + (y - side.y()) * drop
+        else:
+            p.save()
+            p.setOpacity(1 - k)
+            self._out_card(p, card, m.before.last_eliminated, m.fresh)
+            p.restore()
         # The figure crossfades; the words, the same before and after,
         # move with its width rather than draw twice.
         was, now = len(m.before.remaining), len(d.remaining)
@@ -1637,6 +1784,47 @@ class EliminationPage(Page):
             p.restore()
         else:
             self._travel(p, going, card, d.last_eliminated, to_look, lift, k)
+
+    def _move_layout(self, grid: QRectF, card: QRectF, top: float) -> tuple:
+        """Both lists' cells and shapes and the red card's look, worked out once a move."""
+        m: ElimMove = self._move
+        d: Elimination = self.data
+        if m.layout is None:
+            m.layout = (
+                *self._cells(m.before.remaining, grid, top),
+                *self._cells(d.remaining, grid, top),
+                self._card_look(card, d.last_eliminated),
+            )
+        return m.layout
+
+    def _paint_turn(self, p: QPainter, grid: QRectF, side: QRectF, top: float) -> None:
+        """A frame of the turn from the start list, before the move starts.
+
+        The start list clears top to bottom (``clear_picture``); the
+        riders still in, the first one out among them, then come in on
+        the cleared board a row of the page at a time, as a table's rows
+        do (``turn_arriving``). The heading and the count of the whole
+        field come with the first row, and nothing stands in the red
+        card's place until the move brings it.
+        """
+        m: ElimMove = self._move
+        turn = m.turn
+        now = self.clock.now()
+        self.clear_picture(p, turn, scorebug.intro_clear(now - turn.start))
+        row_ms = turn.row_ms(now)
+        _shape, cells = self._move_layout(grid, self._out_card_rect(side), top)[:2]
+        k = scorebug.intro_row(row_ms, 0)
+        if k > 0:
+            self.turn_arriving(p, k)
+            self.section_label(p, grid.x(), grid.y(), "Still racing")
+            self._count(p, side, side.y(), len(m.before.remaining))
+            p.restore()
+        for cell, row in zip(cells, self._cell_rows(cells), strict=True):
+            k = scorebug.intro_row(row_ms, row)
+            if k > 0:
+                self.turn_arriving(p, k)
+                self._draw_cell(p, cell)
+                p.restore()
 
     def _earlier_move(
         self,
@@ -2143,35 +2331,6 @@ class RiderTable(NamedTuple):
     penalized: bool
 
 
-@dataclass
-class Turn:
-    """The start list turning into the table before the race's first score plays.
-
-    ``start`` is the clock's time at the turn and ``picture`` the start
-    list as the board showed it (None when there was none to take).
-    ``rows`` turn on ``page``, the table's page that holds the first
-    play, once the start list has cleared (INTRO_CLEAR_MS). ``plays`` are the score changes that wait
-    for the turn and its hold: they join the queue at ``release``, a time
-    worked out from the turn's start and not from when a board next
-    paints, so the TV and the preview start them at one moment.
-    """
-
-    start: float
-    picture: QPixmap | None
-    rows: int
-    page: int
-    plays: list[Play] = field(default_factory=list)
-
-    @property
-    def release(self) -> float:
-        rows = scorebug.intro_ms(self.rows)
-        return self.start + scorebug.INTRO_CLEAR_MS + rows + scorebug.INTRO_HOLD_MS
-
-    def row_ms(self, now: float) -> float:
-        """Milliseconds into the rows' turn at ``now``; negative while the start list clears."""
-        return now - self.start - scorebug.INTRO_CLEAR_MS
-
-
 class TurnRow(NamedTuple):
     """A table row as the turn from the start list shows it, and the figures in view."""
 
@@ -2383,8 +2542,7 @@ class StandingsPage(Page):
             self.page = max(range(self.page_count()), key=lambda pg: self._steps_on(data, prev, pg))
         page, per_page = self.shown_page(), self.per_page()
         rows = len(data.rows[page * per_page : (page + 1) * per_page])
-        outgoing = self.outgoing
-        picture = outgoing.grab() if isinstance(outgoing, PreRacePage) else None
+        picture = self.start_list_picture()
         self._turn = Turn(start=now, picture=picture, rows=rows, page=page)
         self._ticker.poke()
 
@@ -2816,56 +2974,6 @@ class StandingsPage(Page):
                     p, area, lay, y, r.row, r.leader, r.sprints, r.laps, r.penalty, r.total, i % 2
                 )
                 p.restore()
-
-    def clear_edge(self, cleared: float) -> float:
-        """The top of the soft edge clearing the start list, ``cleared`` of the way down the page."""
-        band = scorebug.INTRO_CLEAR_BAND * self.u
-        return -band + cleared * (self.height() + band)
-
-    def clear_picture(self, p: QPainter, turn: Turn, cleared: float) -> None:
-        """The start list's picture, cleared down to a soft edge ``cleared`` of the way down.
-
-        Above the edge the board is bare; across its INTRO_CLEAR_BAND
-        units the picture comes up from nothing to full; below it the
-        picture stands untouched.
-        """
-        if cleared >= 1 or turn.picture is None:
-            return
-        picture = turn.picture
-        band = scorebug.INTRO_CLEAR_BAND * self.u
-        top = self.clear_edge(cleared)
-        foot = top + band
-        p.save()
-        p.setClipRect(QRectF(0, foot, self.width(), self.height() - foot))
-        p.drawPixmap(QPointF(0, 0), picture)
-        p.restore()
-        if foot <= 0:
-            return
-        # The edge itself: its strip of the picture masked by a gradient, so
-        # the mask costs one strip of the board a frame, not the whole page.
-        dpr = picture.devicePixelRatio()
-        strip = QImage(
-            max(1, math.ceil(self.width() * dpr)),
-            max(1, math.ceil(band * dpr)),
-            QImage.Format.Format_ARGB32_Premultiplied,
-        )
-        strip.setDevicePixelRatio(dpr)
-        strip.fill(Qt.GlobalColor.transparent)
-        q = QPainter(strip)
-        q.drawPixmap(QPointF(0, -top), picture)
-        q.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-        fade = QLinearGradient(0, 0, 0, band)
-        fade.setColorAt(0, QColor(0, 0, 0, 0))
-        fade.setColorAt(1, QColor(0, 0, 0, 255))
-        q.fillRect(QRectF(0, 0, self.width(), band), fade)
-        q.end()
-        p.drawImage(QPointF(0, top), strip)
-
-    def turn_arriving(self, p: QPainter, k: float) -> None:
-        """Saves the painter and sets it for a table row ``k`` into its turn; the caller restores it."""
-        p.save()
-        p.setOpacity(k)
-        p.translate(scorebug.INTRO_DRIFT * self.u * (1 - k), 0)
 
     def rider_table_layout(self, area: QRectF, d: Standings, n: int, bottom: float) -> RiderTable:
         """The rider table's rows, columns and fonts for this payload on this board."""

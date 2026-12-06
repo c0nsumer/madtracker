@@ -1717,6 +1717,213 @@ def test_the_bells_news_still_lasts_its_five_seconds_from_the_entry(qtbot, drawn
     assert "LAST OUT" in strings(drawn) and not page.moving_now()
 
 
+# The first rider out --------------------------------------------------------
+
+
+def first_out(n: int, i: int, race_id: int = 0) -> P.Elimination:
+    """The race's first payload after the start list: the ``i``th rider put out."""
+    roster = start_list(n).roster
+    return P.Elimination(
+        header=replace(ELIM, race_id=race_id),
+        remaining=[e for e in roster if e is not roster[i]],
+        last_eliminated=roster[i],
+    )
+
+
+def from_start_list(qtbot, n: int = 10, label: str = "bibs_names", size=(1920, 1080)):
+    """A clocked board on a rider start list, and a picture of it."""
+    from madtracker.board.motion import ManualClock
+
+    w = render(qtbot, "pre_race", start_list(n), size=size, label=label)
+    clock = ManualClock(0.0)
+    w.set_clock(clock)
+    return w, clock, w.pages["pre_race"].grab().toImage()
+
+
+def turn_end(rows: int) -> float:
+    """When the start list has cleared, ``rows`` rows of the page have come in, and the hold has ended."""
+    return scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(rows) + scorebug.INTRO_HOLD_MS
+
+
+def test_the_first_rider_out_clears_the_start_list_then_the_whole_field_comes_in(
+    qtbot, monkeypatch
+):
+    """Mid-clear, nothing of the Elimination page is drawn under the start
+    list. The riders then come in a row of the page at a time, the one put
+    out among them, with the count of the whole field and no red card, and
+    hold there before the move."""
+    marks = record_marks(monkeypatch)
+    bands = record_bands(monkeypatch)
+    w, clock, picture = from_start_list(qtbot)
+    data = first_out(10, 6)
+    w.set_layout("elimination", data)
+    page = w.pages["elimination"]
+    # Ten riders are two columns of five rows; the move starts after the hold.
+    assert page.moving_now() and page._move.start == turn_end(5)
+    marks.clear()
+    bands.clear()
+    clock.advance(scorebug.INTRO_CLEAR_MS / 2)
+    img = page.grab().toImage()
+    band = scorebug.INTRO_CLEAR_BAND * page.u
+    top = -band + scorebug.intro_clear(clock.now()) * (img.height() + band)
+    above = QRect(0, 0, img.width(), math.floor(top) - 1)
+    below = QRect(0, math.ceil(top + band) + 1, img.width(), img.height())
+    assert img.copy(above) == bare(img).copy(above)
+    assert img.copy(below) == picture.copy(below) != bare(img).copy(below)
+    assert not marks and not bands
+    # Partway in, the first row is further in than the third, and the last
+    # row has not begun.
+    seen = marks_at(w, clock, marks, scorebug.INTRO_CLEAR_MS + 2 * scorebug.INTRO_STAGGER_MS + 40)
+    shown = {s: op for s, _r, op, _size in seen}
+    assert shown[name(0)] > shown[name(2)] > 0 and name(4) not in shown
+    # Before the move, every rider is in at full strength, the one put out
+    # too, the count is the whole field, and nothing is in the out color.
+    bands.clear()
+    seen = marks_at(w, clock, marks, turn_end(5) - 1)
+    assert {name(k) for k in range(10)} <= {s for s, *_ in seen}
+    assert {op for *_s, op, _size in seen} == {1.0}
+    assert "10" in [s for s, *_ in seen] and "9" not in [s for s, *_ in seen]
+    assert "ELIMINATED" not in [s for s, *_ in seen]
+    assert len(bands) == 10 and {b["color"] for b in bands} == {None}
+
+
+@pytest.mark.parametrize("label", ["bibs_names", "names", "bibs"])
+def test_the_first_rider_out_then_travels_to_the_red_card(qtbot, monkeypatch, label):
+    from madtracker.board import pages
+
+    marks = record_marks(monkeypatch)
+    w, clock, _picture = from_start_list(qtbot, label=label)
+    data = first_out(10, 6)
+    going = data.last_eliminated
+    look = going.names[0] if label == "names" else going.bibs[0]
+    w.set_layout("elimination", data)
+    page = w.pages["elimination"]
+    start = page._move.start
+    cell, cell_size = mark(marks_at(w, clock, marks, start - 1), look)
+    mid_ms = start + pages.ELIM_LIFT_MS + scorebug.REORDER_MS * 0.2
+    mid = [(r, size) for s, r, op, size in marks_at(w, clock, marks, mid_ms) if s == look and op]
+    seen = marks_at(w, clock, marks, start + rest_ms())
+    card, card_size = mark(seen, look)
+    assert "9" in [s for s, *_ in seen] and not page.moving_now()
+    assert mid
+    for r, size in mid:
+        assert between(cell.center().x(), card.center().x(), r.center().x()), r
+        assert between(cell.center().y(), card.center().y(), r.center().y()), r
+        assert between(cell_size, card_size, size), (cell_size, size, card_size)
+
+
+@pytest.mark.parametrize("label", ["bibs_names", "names", "bibs"])
+@pytest.mark.parametrize(
+    ("n", "i", "size"),
+    [(10, 6, (1920, 1080)), (6, 2, (1920, 1080)), (7, 2, (1024, 768)), (16, 12, (1024, 768))],
+    ids=["rows", "cards", "rows-to-cards-1024", "three-columns-1024"],
+)
+def test_the_first_rider_out_rests_as_a_fresh_page(qtbot, n, i, size, label):
+    w, clock, _picture = from_start_list(qtbot, n, label, size)
+    data = first_out(n, i)
+    w.set_layout("elimination", data)
+    page = w.pages["elimination"]
+    start = page._move.start
+    for ms in (100, 400, start - 1, start + 300):
+        clock.advance(ms - clock.now())
+        w.grab()
+    assert page.moving_now()
+    clock.advance(start + rest_ms() - clock.now())
+    assert not page.moving_now()
+    fresh = render(qtbot, "elimination", copy.deepcopy(data), size=size, label=label)
+    fresh.pages["elimination"].fresh = page.fresh
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+
+def test_a_second_rider_out_mid_turn_settles_the_first_and_plays(qtbot, monkeypatch):
+    marks = record_marks(monkeypatch)
+    first = first_out(10, 6)
+    second = put_out(first, 1)
+    bib = first.last_eliminated.bibs[0]
+    render(qtbot, "elimination", copy.deepcopy(first))
+    card = mark(marks, bib)[0]
+    w, clock, _picture = from_start_list(qtbot)
+    page = w.pages["elimination"]
+    w.set_layout("elimination", first)
+    clock.advance(scorebug.INTRO_CLEAR_MS + 100)
+    w.grab()
+    w.set_layout("elimination", second)
+    assert page.moving_now() and page._move.turn is None
+    seen = marks_at(w, clock, marks, clock.now() + 10)
+    assert [r for s, r, op, _size in seen if s == bib and op] == [card]
+    clock.advance(rest_ms())
+    at_rest_as_fresh(qtbot, w, second)
+
+
+def test_an_undo_or_a_correction_mid_turn_settles_at_once(qtbot):
+    # Undo of the first rider out: back to the start list.
+    w, clock, picture = from_start_list(qtbot)
+    page = w.pages["elimination"]
+    w.set_layout("elimination", first_out(10, 6))
+    clock.advance(scorebug.INTRO_CLEAR_MS / 2)
+    w.grab()
+    w.set_layout("pre_race", start_list(10))
+    assert w.layout_name() == "pre_race" and not page.moving_now()
+    assert w.pages["pre_race"].grab().toImage() == picture
+    # A correction to another rider out.
+    w, clock, _picture = from_start_list(qtbot)
+    page = w.pages["elimination"]
+    w.set_layout("elimination", first_out(10, 6))
+    clock.advance(scorebug.INTRO_CLEAR_MS + 200)
+    w.grab()
+    fixed = first_out(10, 3)
+    w.set_layout("elimination", fixed)
+    assert not page.moving_now()
+    at_rest_as_fresh(qtbot, w, fixed)
+
+
+def test_headless_the_first_rider_out_shows_at_once(qtbot):
+    w = render(qtbot, "pre_race", start_list(10))
+    data = first_out(10, 6)
+    w.set_layout("elimination", data)
+    assert not w.pages["elimination"].moving_now()
+    at_rest_as_fresh(qtbot, w, data)
+
+
+def two_out(n: int) -> P.Elimination:
+    data = first_out(n, 6)
+    data.eliminated = [data.remaining.pop(0)]
+    return data
+
+
+def did_not_finish(n: int) -> P.Elimination:
+    data = first_out(n, 6)
+    data.remaining.pop(0)
+    return data
+
+
+@pytest.mark.parametrize(
+    ("n", "data"),
+    [(10, two_out(10)), (10, did_not_finish(10)), (10, first_out(10, 6, 2)), (2, first_out(2, 1))],
+    ids=["two-out", "did-not-finish", "another-race", "one-left"],
+)
+def test_anything_but_one_rider_out_of_the_start_list_shows_at_once(qtbot, n, data):
+    w, _clock, _picture = from_start_list(qtbot, n)
+    w.set_layout("elimination", data)
+    assert not w.pages["elimination"].moving_now()
+    at_rest_as_fresh(qtbot, w, data)
+
+
+def test_a_display_connected_mid_race_shows_the_first_rider_out_at_once(qtbot):
+    from madtracker.board.motion import ManualClock
+    from madtracker.board.window import ScoreboardWindow
+
+    w = ScoreboardWindow("Test Velodrome", "Test Event")
+    qtbot.addWidget(w)
+    w.set_rider_label("bibs_names")
+    w.resize(1920, 1080)
+    w.set_clock(ManualClock(0.0))
+    data = first_out(10, 6)
+    w.set_layout("elimination", data)
+    assert not w.pages["elimination"].moving_now()
+    at_rest_as_fresh(qtbot, w, data)
+
+
 # Stripes on the rider table ---------------------------------------------------
 
 
