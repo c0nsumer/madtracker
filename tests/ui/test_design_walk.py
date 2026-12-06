@@ -19,7 +19,7 @@ from apps import demo_data_dir, dispose_app
 from logbook import event_log
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QDialog, QFileDialog
+from PySide6.QtWidgets import QDialog, QFileDialog, QLabel
 
 from madtracker.control import race as rc
 from madtracker.dates import show_date
@@ -2075,20 +2075,23 @@ def test_settings_dialog_lists_the_venue_values_and_save_rightmost(app):
     d.show()
     assert d.windowTitle() == settings_word() == app.main.welcome_settings.text().rstrip(".")
     assert form_labels(d) == [
-        "Venue name",
-        "Scoreboard logo",
-        "Scoreboard texture",
-        "Riders on the scoreboard",
-        "Accent color",
-        "Backup folder",
+        "Name",
+        "Logo",
+        "Texture",
+        "Accent",
+        "Rider details",
+        "Extra backup",
         "Exports folder",
-        "Rulesets",
     ]
+    assert [h.text() for h in d.findChildren(QLabel, "section")] == [
+        "Scoreboard",
+        "Backups and Exports",
+    ]
+    assert d.backup.placeholderText() == "", "an empty field, not a path that reads as chosen"
     rows = button_rows(d)
     assert rows[0] == ["Choose...", "Use Default"]
     assert not any("Adjust..." in r for r in rows), "the texture row is the dropdown alone"
-    assert ["Rulesets..."] in rows
-    assert rows[-1] == ["Cancel", "Save"]
+    assert rows[-1] == ["Rulesets...", "Cancel", "Save"]
     d.close()
 
 

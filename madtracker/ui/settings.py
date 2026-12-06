@@ -165,6 +165,16 @@ def _swatch(name: str, hex_color: str) -> QPushButton:
     return b
 
 
+def _heading(text: str) -> QLabel:
+    """A section's heading in the form: the dialog's type, bold."""
+    label = QLabel(text)
+    font = label.font()
+    font.setBold(True)
+    label.setFont(font)
+    label.setObjectName("section")
+    return label
+
+
 class TexturePreview(QWidget):
     """A piece of a scoreboard row in the chosen pattern, on the board's background.
 
@@ -249,7 +259,7 @@ class SettingsDialog(QDialog):
         self.texture_combo = NoWheelCombo()
         self._fill_texture_combo()
         self.texture_combo.currentIndexChanged.connect(self._texture_picked)
-        self.texture_label = QLabel("Scoreboard texture")
+        self.texture_label = QLabel("Texture")
         for w in (self.texture_label, self.texture_combo):
             w.setToolTip(TEXTURE_TIP)
         self.texture_preview = TexturePreview()
@@ -298,8 +308,9 @@ class SettingsDialog(QDialog):
         accent_row.addStretch(1)
         self._show_accent()
 
+        # No placeholder: a gray path here would read as a folder already
+        # chosen, and the extra copy is off until one is.
         self.backup = QLineEdit(str(store.get_setting(venue.BACKUP_KEY, "") or ""))
-        self.backup.setPlaceholderText(str(data_dir / "backups"))
         self.backup.setToolTip(
             f"Backups always go to {data_dir / 'backups'}; a folder chosen here, such as a"
             " USB stick, gets a copy when the program closes and on Backup Now..."
@@ -327,7 +338,7 @@ class SettingsDialog(QDialog):
         # Save under the taskbar of a 1366 by 768 screen at 125%.
         self.open_pdfs = QCheckBox("Open PDFs after export")
         self.open_pdfs.setChecked(venue.opens_pdfs(store))
-        self.open_pdfs.setToolTip("An exported PDF opens in the PDF viewer, ready to print")
+        self.open_pdfs.setToolTip("Automatically open with default PDF viewer")
         exports_row.addSpacing(style.SM)
         exports_row.addWidget(self.open_pdfs)
 
@@ -338,23 +349,28 @@ class SettingsDialog(QDialog):
         form = Form()
         # Ten rows must fit a 1366 by 768 screen at 125%.
         form.setVerticalSpacing(style.XS)
-        form.addRow("Venue name", self.venue_name)
-        form.addRow("Scoreboard logo", logo_row)
+        # Short labels under two headings keep the label column narrow,
+        # so the fields have the width. The venue's own name and logo
+        # head the form with no heading: a third would put Save under the
+        # taskbar of a 1366 by 768 screen at 125%.
+        form.addRow("Name", self.venue_name)
+        form.addRow("Logo", logo_row)
         form.addRow("", self.preview)
+        form.addRow(_heading("Scoreboard"))
         form.addRow(self.texture_label, texture_row)
-        form.addRow("Riders on the scoreboard", self.rider_label)
-        form.addRow("Accent color", accent_row)
-        form.addRow("Backup folder", backup_row)
+        form.addRow("Accent", accent_row)
+        form.addRow("Rider details", self.rider_label)
+        form.addRow(_heading("Backups and Exports"))
+        form.addRow("Extra backup", backup_row)
         form.addRow("Exports folder", exports_row)
-        rulesets_row = QHBoxLayout()
-        rulesets_row.addWidget(self.rulesets_button)
-        rulesets_row.addStretch(1)
-        form.addRow("Rulesets", rulesets_row)
         buttons, _ = button_row("Save", self.save, self.reject)
         lay = QVBoxLayout(self)
         lay.addLayout(form)
         lay.addStretch(1)
         lay.addWidget(self.error)
+        # A door to another dialog, not a value of this one: it stands on
+        # the buttons' row, at the far end from Save.
+        buttons.insertWidget(0, self.rulesets_button)
         lay.addLayout(buttons)
         # The texture preview stands exactly as tall as the dropdown beside
         # it, so the row grows by nothing.

@@ -14,7 +14,7 @@ Backups go to the `backups` folder beside the data file. The newest 20 are kept,
 
 The same folder holds `madtracker.log`, the program's log. If something goes wrong, send it with your report. **Help** → **Open Data Folder** opens the folder of the open data file, with its log and its `backups` folder.
 
-If a **Backup folder** is set in [Settings](getting-started.md#settings), a copy also goes there when you quit, and **Backup Now...** starts its save box there. Nothing in that folder is ever deleted. If the folder is gone, eg: the USB stick was pulled, the program says so, and the automatic backup is still written.
+If an **Extra backup** folder is set in [Settings](getting-started.md#settings), a copy also goes there when you quit, and **Backup Now...** starts its save box there. Nothing in that folder is ever deleted. If the folder is gone, eg: the USB stick was pulled, the program says so, and the automatic backup is still written.
 
 A backup that succeeds shows nothing. A backup that fails shows a message box with the reason, and scoring continues.
 

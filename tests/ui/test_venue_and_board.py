@@ -601,7 +601,7 @@ def test_the_dropdown_lists_the_patterns_then_add_from_file(store, qtbot, tmp_pa
     from PySide6.QtWidgets import QFileDialog, QPushButton
 
     d = _settings(store, tmp_path, qtbot)
-    assert d.texture_label.text() == "Scoreboard texture"
+    assert d.texture_label.text() == "Texture"
     tip = "The pattern tiled faintly across the scoreboard's rows."
     assert d.texture_label.toolTip() == tip and d.texture_combo.toolTip() == tip
     assert _items(d) == [

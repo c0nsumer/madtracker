@@ -26,6 +26,7 @@ entry names the version shown in About.
 - Settings has **Scoreboard texture**: Slant Strokes, Chevrons, Dots, None, or the venue's own shape from an SVG file, with a small preview beside the dropdown.
 - On a rider or team card, the lap chip ("+1 lap") stays in one place when the card is clicked for a place in a sprint, instead of sliding left to make room for the place badge.
 - An exported PDF now opens in the PDF viewer, ready to print. Settings has **Open PDFs after export** to turn this off. The USAC CSV is never opened.
+- Settings has shorter labels under two headings, **Scoreboard** and **Backups and Exports**. **Backup folder** is now **Extra backup**, and its field is empty until a folder is chosen. **Riders on the scoreboard** is now **Rider details**. **Rulesets...** is at the bottom left.
 
 ## 1.1.5 (2026-Oct-30)
 
