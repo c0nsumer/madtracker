@@ -2793,7 +2793,10 @@ def test_an_undo_after_a_reopen_mid_sequence_rests_on_the_table_before_the_sprin
 ):
     """The Undo of the sprint that decided the race, after a Reopen, before
     any of its totals land: the chips go, and the table on screen is the
-    one that stands, so nothing moves."""
+    one that stands, so nothing moves but the totals the chips hid, which
+    come back in over UNVEIL_MS."""
+    from madtracker.board.pages import UNVEIL_MS
+
     chips = record_chips(monkeypatch)
     prev = standings(5)
     data = scored(prev, {"Red": 5, "Orange": 3}, status="Provisional")
@@ -2803,13 +2806,19 @@ def test_an_undo_after_a_reopen_mid_sequence_rests_on_the_table_before_the_sprin
     frame(w, clock, drawn, 200)
     w.set_layout("madison", status_only(data, "Final"))
     w.set_layout("madison", status_only(data, "Provisional"))
-    frame(w, clock, drawn, 300)
+    at = frame(w, clock, drawn, 300)
     assert page.scoring_now()
     w.set_layout("madison", copy.deepcopy(prev))
     chips.clear()
     # Nothing had landed or moved, so the table on screen is the one that stands.
-    frame(w, clock, drawn, 316)
-    assert not page.scoring_now() and not chips
+    after = frame(w, clock, drawn, 316)
+    assert not chips
+    assert all(after[name][0] == at[name][0] for name in RIDERS)
+    frame(w, clock, drawn, 300 + UNVEIL_MS + 16)
+    assert not chips
+    assert at_rest_as(qtbot, w, prev)
+    frame(w, clock, drawn, 300 + scorebug.REORDER_MS + 16)
+    assert not page.scoring_now()
     assert at_rest_as(qtbot, w, prev)
 
 
@@ -3871,3 +3880,108 @@ def test_laps_and_an_undos_totals_dip_rather_than_overlap(qtbot, drawn, monkeypa
         w.grab()
         frames.append(strongest(marks, lambda s, r: s in ("33", "28")))
     assert_dips(frames, "33", "28")
+
+
+@pytest.mark.parametrize(
+    ("at", "kind", "hidden"),
+    [(100, "penalty", "17"), (200, "penalty", "17"), (300, "sprint", "−14")],
+    ids=["100 ms into a first penalty", "200 ms into a first penalty", "300 ms into a sprint"],
+)
+def test_a_total_under_a_chip_an_undo_removes_fades_back_in(
+    qtbot, drawn, monkeypatch, at, kind, hidden
+):
+    """An Undo as a chip covers its total: the chip goes at once, and the
+    total it hid comes back in over UNVEIL_MS from the strength it had,
+    never at full strength in one frame. The table rests as a fresh board."""
+    from madtracker.board.pages import UNVEIL_MS
+
+    if kind == "penalty":
+        prev = standings(8)
+        data = penalized(prev, "Blue", -5)
+    else:
+        prev = standings(5)
+        data = scored(prev, FOUR)
+    _before, after, _rest = undo_frames(qtbot, drawn, monkeypatch, prev, data, at)
+    shown = [totals.get(hidden, 0.0) for _rows, totals, _chip, _pen in after]
+    assert 0 < shown[0] < 1, shown
+    full = next(i for i, op in enumerate(shown) if op >= 1)
+    assert (full + 1) * 16 <= UNVEIL_MS + 16, shown
+    assert all(b >= a for a, b in zip(shown, shown[1:], strict=False)), shown
+
+
+def record_places(monkeypatch, words: set[str]) -> list[tuple[str, QRectF, float, object]]:
+    """Every string in ``words`` the board paints: its rect, the painter's opacity, and its font."""
+    from madtracker.board import theme
+
+    marks: list = []
+    text = theme.text
+
+    def record(p, rect, s, f, *args, **kwargs):
+        if s in words:
+            marks.append((s, QRectF(rect), p.opacity(), f))
+        return text(p, rect, s, f, *args, **kwargs)
+
+    monkeypatch.setattr(theme, "text", record)
+    return marks
+
+
+def place_inks(marks, edge: float) -> list[tuple[str, float, float]]:
+    """Each place drawn left of the block's ``edge``: its text, opacity, and its ink's right."""
+    from PySide6.QtGui import QFontMetricsF
+
+    out = []
+    for s, r, op, f in marks:
+        if r.left() >= edge:
+            continue
+        fm = QFontMetricsF(f)
+        base = r.top() + (r.height() - fm.height()) / 2 + fm.ascent()
+        out.append((s, op, fm.tightBoundingRect(s).translated(r.left(), base).right()))
+    return out
+
+
+@pytest.mark.parametrize(
+    ("teams", "size"),
+    [(2, (1920, 1080)), (5, (1920, 1080)), (8, (1920, 1080)), (5, (1024, 768))],
+    ids=["2 teams", "5 teams", "8 teams", "5 teams at 1024x768"],
+)
+def test_a_places_ordinal_never_shows_under_the_block_as_its_column_glides(
+    qtbot, drawn, monkeypatch, teams, size
+):
+    """The race decided, then reopened: in every frame of the place column's
+    glide each place's digits stand at full strength, its suffix stays
+    under FAINT until the column holds the widest ordinal clear of the
+    block, and no place's ink above FAINT reaches past the block's left
+    edge. Each glide rests on the whole ordinal or the number, as a fresh
+    board fed that payload draws it."""
+    from madtracker.board.pages import FAINT
+    from madtracker.board.payloads import ordinal
+
+    prev = standings(teams)
+    ranks = [r.rank for r in prev.rows]
+    marks = record_places(monkeypatch, {w for n in ranks for w in (str(n), ordinal(n))})
+    w, clock = playing(qtbot, prev, size=size)
+    page = w.pages["madison"]
+    decided = status_only(prev, "Provisional")
+    reopened = status_only(prev, "After Sprint 2 of 4")
+    start = 0.0
+    for data, end_word in ((decided, ordinal), (reopened, str)):
+        w.set_layout("madison", copy.deepcopy(data))
+        at = start
+        while at <= start + scorebug.REORDER_MS + 16:
+            clock.advance(at - clock.now())
+            marks.clear()
+            w.grab()
+            edge = page._layout[1].row_x
+            seen = place_inks(marks, edge)
+            for s, op, right in seen:
+                if op > FAINT:
+                    assert right <= edge, (at, s, op, right, edge)
+            for n in ranks:
+                digits = max((op for s, op, _r in seen if s in (str(n), ordinal(n))), default=0)
+                assert digits == 1.0, (at, n, seen)
+            at += 16
+        assert {s for s, _op, _r in seen} == {end_word(n) for n in ranks}
+        assert all(op == 1.0 for _s, op, _r in seen)
+        fresh = render(qtbot, "madison", copy.deepcopy(data), size=size)
+        assert w.grab().toImage() == fresh.grab().toImage()
+        start = at

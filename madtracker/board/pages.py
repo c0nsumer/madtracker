@@ -2319,7 +2319,8 @@ class TeamTable(NamedTuple):
     their fonts, by the row's key. ``block_foot`` is the team block's
     width at its foot and ``block_f`` the one font of its names;
     ``plate_h`` is a Bibs Only plate's height and ``names_plate_h`` a
-    plate's before a surname with Bibs and Names.
+    plate's before a surname with Bibs and Names. ``ordinal_w`` is the
+    widest place as an ordinal, the same at every look.
     """
 
     rows_top: float
@@ -2348,6 +2349,7 @@ class TeamTable(NamedTuple):
     riders: dict[Key, list[tuple[str, QFont]]]
     names_plate_h: float
     stacked: bool
+    ordinal_w: float
 
 
 # A score chip: its type and its padding as shares of the total's type,
@@ -2383,6 +2385,10 @@ FAINT = 0.15
 # it reads, while its lift runs evenly, so it is still short of the row
 # above's total and chip when it gets there.
 CHIP_OUT_MS = 140
+# How long a total its chip hid takes to come back in, on an ease-out,
+# when a quiet change stops the play and takes the chip away at once: a
+# total back at full strength in one frame would read as a cut.
+UNVEIL_MS = 150
 
 
 def score_chip(
@@ -2458,6 +2464,8 @@ class Scene(NamedTuple):
     the stands were looking at (``_on_screen``). ``pen_from`` is how far
     a quiet move's PENALTY column stood open when it began, when that is
     not as ``penalized`` says: the column of a play it stopped partway.
+    ``unveil`` is the strength each total stood at under a chip the
+    quiet move took away, by the row's key; it comes back in from there.
     """
 
     end: Standings
@@ -2469,6 +2477,7 @@ class Scene(NamedTuple):
     penalized: tuple[bool, bool] = (False, False)
     start: Standings | PreRace | None = None
     pen_from: float | None = None
+    unveil: dict[Key, float] | None = None
 
 
 def place_ink(place: str, leader: bool = True) -> QColor:
@@ -2769,8 +2778,10 @@ class StandingsPage(Page):
         # behind it, so a glide waiting on it starts from that moment.
         self._turn_ended = -math.inf
         # What the frame in paint draws: how far the places read as
-        # ordinals, and how far the PENALTY column has opened, 0 to 1.
+        # ordinals, how far their suffixes have come in (``suffixed``), and
+        # how far the PENALTY column has opened, 0 to 1.
         self._worded = 0.0
+        self._suffix = 0.0
         self._pen_open = 0.0
 
     def now(self) -> float:
@@ -2870,9 +2881,12 @@ class StandingsPage(Page):
             self._queue.push(play, now)
             self._ticker.poke()
 
-    def _on_screen(self, now: float) -> tuple[Standings, float, dict | None] | None:
+    def _on_screen(
+        self, now: float
+    ) -> tuple[Standings, float, dict | None, dict[Key, float]] | None:
         """The table a scoring play shows at ``now``, how far its PENALTY column
-        stands open, and each row's slot while its reorder is partway.
+        stands open, each row's slot while its reorder is partway, and the
+        strength of each total a chip stands over (``total_change``).
 
         A quiet change that stops the play moves from here, since the
         stands never saw the table the play was going to. Each figure is
@@ -2881,7 +2895,8 @@ class StandingsPage(Page):
         once their crossfade is past halfway. The order and places are the
         play's starting ones until its reorder begins, and its ending ones
         after, each row starting from where it stands mid-slide. A chip on
-        screen goes with the play. None while nothing
+        screen goes with the play, and the total under it comes back in
+        from the strength it stood at. None while nothing
         scores, when the play started from the start list, or while a
         quiet move plays: a second quiet change moves on from where the
         first was going.
@@ -2917,7 +2932,15 @@ class StandingsPage(Page):
         # Mid-reorder each row stands between two slots and goes on from there.
         moving = any(not float(y).is_integer() for y in frame.rows.values())
         partway = dict(frame.rows) if moving else None
-        return table, self._penalty_shown(None, play, frame, scene), partway
+        unveil = {}
+        for k, ms in frame.chips.items():
+            if ms < scorebug.SWAP_AT_MS:
+                shown = 1 - ease_out(phase(ms, 0, scorebug.OLD_OUT_MS))
+            else:
+                shown = ease_out(phase(ms, scorebug.SWAP_AT_MS, scorebug.SWAP_MS))
+            if shown < 1:
+                unveil[k] = shown
+        return table, self._penalty_shown(None, play, frame, scene), partway, unveil
 
     def stop_motion(self) -> None:
         if self._held is not None:
@@ -3158,27 +3181,54 @@ class StandingsPage(Page):
             return between_layouts(side(False), side(True), worded)
         return side(worded >= 1)
 
-    def place(
-        self, p: QPainter, rect: QRectF, rank: int, f: QFont, ink: QColor, worded: float
-    ) -> None:
-        """A place ``worded`` of the way from its number ("1") to its ordinal ("1st").
+    @staticmethod
+    def suffixed(corner, worded: float, penalized: bool) -> float:
+        """How far the places' suffixes have come in, ``worded`` of the way to ordinals.
 
-        The two crossfade in one spot as the place column glides; at rest
-        only one is drawn.
+        The place column glides over the whole of ``worded``, but a
+        suffix drawn before the column holds it would lie under the team's
+        block. So the suffixes come in only from the point of the glide
+        where the column first holds the widest ordinal, and are whole as
+        it ends; on the way back they are gone by that point, before the
+        column closes over them. ``corner`` is the table's layout at a
+        look (``glide_layout``); the column's width moves evenly with
+        ``worded`` between its two.
         """
-        if 0 < worded < 1:
-            # The column is narrower than the ordinal it opens for until the
-            # glide ends; the words stand left-aligned, so they take the
-            # room they need rather than being cut.
-            rect = QRectF(rect.x(), rect.y(), max(rect.width(), self.width()), rect.height())
-        for s, k in ((str(rank), 1.0 - worded), (ordinal(rank), worded)):
-            if k >= 1:
-                t.text(p, rect, s, f, ink)
-            elif k > 0:
-                p.save()
-                p.setOpacity(p.opacity() * k)
-                t.text(p, rect, s, f, ink)
-                p.restore()
+        if not 0 < worded < 1:
+            return worded
+        numbers, ordinals = corner(False, penalized), corner(True, penalized)
+        opens = ordinals.rank_w - numbers.rank_w
+        holds = (ordinals.ordinal_w - numbers.rank_w) / opens if opens > 0 else 0.0
+        holds = min(max(holds, 0.0), 1.0)
+        return phase(worded, holds, 1 - holds)
+
+    def place(
+        self, p: QPainter, rect: QRectF, rank: int, f: QFont, ink: QColor, suffix: float
+    ) -> None:
+        """A place, its number ("1") with its suffix ``suffix`` of the way in ("1st").
+
+        Both words stand left-aligned in one spot, so the digits stand
+        where both put them: they hold at full strength while the suffix
+        alone fades in beside them (``suffixed``). A digit dipping out and
+        back would blink the place the stands are reading. At rest only
+        one word is drawn.
+        """
+        number, word = str(rank), ordinal(rank)
+        if suffix <= 0 or suffix >= 1:
+            t.text(p, rect, word if suffix >= 1 else number, f, ink)
+            return
+        # Wide enough that the ordinal is never elided as its suffix comes in.
+        rect = QRectF(rect.x(), rect.y(), max(rect.width(), self.width()), rect.height())
+        t.text(p, rect, number, f, ink)
+        lead = t.text_width(number, f)
+        p.save()
+        p.setClipRect(
+            QRectF(rect.x() + lead, rect.y(), rect.width() - lead, rect.height()),
+            Qt.ClipOperation.IntersectClip,
+        )
+        p.setOpacity(p.opacity() * suffix)
+        t.text(p, rect, word, f, ink)
+        p.restore()
 
     def _play_for(
         self, data: Standings, prev: Standings | PreRace, page: int | None = None
@@ -3212,6 +3262,7 @@ class StandingsPage(Page):
         prev,
         pen_from: float | None = None,
         from_rows: dict[Key, float] | None = None,
+        unveil: dict[Key, float] | None = None,
     ) -> tuple[Play, Scene] | None:
         """The quiet play from ``prev``'s table to ``data``'s, on the page in view.
 
@@ -3225,8 +3276,10 @@ class StandingsPage(Page):
         the PENALTY column stands open as the move begins, when a play it
         stops had it partway; the column goes on from there. ``from_rows``
         is each row's slot partway through the reorder of a play it
-        stops; each row goes on from there. None when no figure in view,
-        no row's place, not the column, and no row partway changes.
+        stops; each row goes on from there. ``unveil`` is the strength of
+        each total under a chip the move takes away; each comes back in
+        from there over UNVEIL_MS. None when no figure in view, no row's
+        place, not the column, no row partway, and no total under a chip changes.
         """
         if not isinstance(prev, Standings) or prev.header.race_id != data.header.race_id:
             return None
@@ -3246,12 +3299,14 @@ class StandingsPage(Page):
         opens = 1.0 if any(r.penalty for r in data.rows if not r.status) else 0.0
         if pen_from == opens:
             pen_from = None
-        settled = from_rows is None and pen_from is None
+        settled = from_rows is None and pen_from is None and not unveil
         if not steps and order.shown_before == order.shown_after and settled:
             return None
         play, scene = self._built(
             data, steps, olds, places, order, page, quiet=True, start=prev, pen_from=pen_from
         )
+        if unveil:
+            scene = scene._replace(unveil=unveil)
         if from_rows is not None:
             play = replace(play, from_rows=from_rows)
         return play, scene
@@ -3816,11 +3871,15 @@ class StandingsPage(Page):
                 left = lay.cols.name_x
                 p.fillRect(QRectF(left, y, area.right() - left, lay.rh), t.BG)
             step = steps.get(k)
+            figures = partial(self.rider_figures, p, area, lay, y, row)
+            unveiled = self.unveiled(play, frame, scene, k, step)
+            back, total = (total, None) if unveiled < 1 else (None, total)
             if step is None:
                 laps, penalty = row.laps, row.penalty
                 self.rider_row(
                     p, area, lay, y, row, leader, sprint_points(row), laps, penalty, total, stripe
                 )
+                self.unveil(p, unveiled, partial(figures, 0, 0, 0, back))
                 continue
             # Only the figures that changed fade; the row itself never dims.
             pairs = [
@@ -3828,15 +3887,16 @@ class StandingsPage(Page):
                 (step.old_laps, step.new_laps),
                 (scene.penalties.get(k, 0), row.penalty),
             ]
-            if play.quiet:
+            crossfades = play.quiet and back is None
+            if crossfades:
                 # A quiet play has no chip, so its total crossfades with the rest.
                 pairs.append((total_text(step.old), total_text(step.new)))
                 total = None
             self.rider_row(p, area, lay, y, row, leader, 0, 0, 0, total, stripe)
-            figures = partial(self.rider_figures, p, area, lay, y, row)
-            if not play.quiet:
-                figures = partial(figures, total=None)
-            fade_figures(p, frame.sides[k], pairs, figures)
+            self.unveil(p, unveiled, partial(figures, 0, 0, 0, back))
+            fade_figures(
+                p, frame.sides[k], pairs, figures if crossfades else partial(figures, total=None)
+            )
         if clip:
             p.restore()
         x, w = area.x(), lay.cols.rank_w
@@ -3862,8 +3922,8 @@ class StandingsPage(Page):
         """A play's places, each slot's old place turning to its new one as the rows slide.
 
         The places stay with their slots, ``pitch`` apart from ``top``,
-        each ``w`` by ``h`` from ``x``; ``worded`` is how far they read as
-        ordinals (``place``). The first score's places fade in from the
+        each ``w`` by ``h`` from ``x``; ``worded`` is how far their
+        suffixes have come in (``place``). The first score's places fade in from the
         zero table's blanks.
         """
         rows = {row_key(r): r for r in scene.end.rows}
@@ -3936,7 +3996,7 @@ class StandingsPage(Page):
 
         lay = self.glide_layout(corner, self._worded, self._pen_open)
         self._layout = (self._team_looks[0], lay)
-        worded = self._worded
+        worded = self._suffix = self.suffixed(corner, self._worded, self._pen_open >= 1)
         if turn is not None:
             self.team_turn(p, area, lay, rows, turn)
             return
@@ -4068,7 +4128,7 @@ class StandingsPage(Page):
                 if r.place:
                     rect = QRectF(area.x(), y, lay.rank_w, lay.rh)
                     ink = place_ink(str(r.place), r.leader)
-                    self.place(p, rect, r.place, lay.place_f, ink, self._worded)
+                    self.place(p, rect, r.place, lay.place_f, ink, self._suffix)
                 label = labels.get(row_key(r.row))
                 self.team_row(
                     p, area, lay, y, rotation.NAMES, r.row, label, r.laps, r.penalty, r.total
@@ -4160,10 +4220,14 @@ class StandingsPage(Page):
             shown = frame.totals.get(k, row.total)
             total = None if k in frame.chips else (row.status or total_text(shown))
             step = steps.get(k)
+            figures = partial(self.team_figures, p, lay, y, row)
+            unveiled = self.unveiled(play, frame, scene, k, step)
+            back, total = (total, None) if unveiled < 1 else (None, total)
             if step is None:
                 self.team_row(
                     p, area, lay, y, look, row, labels.get(k), row.laps, row.penalty, total
                 )
+                self.unveil(p, unveiled, partial(figures, 0, 0, back))
                 continue
             # As on the rider table: the laps and penalty crossfade as the
             # chip slams, and the row itself never dims.
@@ -4171,24 +4235,50 @@ class StandingsPage(Page):
                 (step.old_laps, step.new_laps),
                 (scene.penalties.get(k, 0), row.penalty),
             ]
-            if play.quiet:
+            crossfades = play.quiet and back is None
+            if crossfades:
                 pairs.append((total_text(step.old), total_text(step.new)))
                 total = None
             self.team_row(p, area, lay, y, look, row, labels.get(k), 0, 0, total)
-            figures = partial(self.team_figures, p, lay, y, row)
-            if not play.quiet:
-                figures = partial(figures, total=None)
-            fade_figures(p, frame.sides[k], pairs, figures)
+            self.unveil(p, unveiled, partial(figures, 0, 0, back))
+            fade_figures(
+                p, frame.sides[k], pairs, figures if crossfades else partial(figures, total=None)
+            )
         if clip:
             p.restore()
         x, w = area.x(), lay.rank_w
         self.play_places(
-            p, x, w, lay.rows_top, pitch, lay.rh, lay.place_f, play, frame, scene, self._worded
+            p, x, w, lay.rows_top, pitch, lay.rh, lay.place_f, play, frame, scene, self._suffix
         )
         for k, ms in frame.chips.items():
             y = lay.rows_top + frame.rows[k] * pitch
             cell = QRectF(lay.total_r - lay.total_col, y, lay.total_col, lay.rh)
             self.total_change(p, cell, lay.total_f, steps[k], ms, u)
+
+    @staticmethod
+    def unveiled(play: Play, frame: Frame, scene: Scene, k: Key, step: Step | None) -> float:
+        """How strong ``k``'s total stands in a quiet move that took its chip away, 0 to 1.
+
+        It comes back in from the strength it stood at under the chip over
+        UNVEIL_MS, on an ease-out. A total whose value the move changes
+        dips as every other changing figure does, so it stands at 1 here.
+        """
+        if not play.quiet or not scene.unveil or k not in scene.unveil:
+            return 1.0
+        if step is not None and step.old != step.new:
+            return 1.0
+        was = scene.unveil[k]
+        return was + (1 - was) * ease_out(phase(frame.ms, 0, UNVEIL_MS))
+
+    @staticmethod
+    def unveil(p: QPainter, k: float, total: Callable[[], None]) -> None:
+        """Draw a total coming back from under its chip at strength ``k``; nothing at 1, where the row drew it."""
+        if k >= 1:
+            return
+        p.save()
+        p.setOpacity(p.opacity() * k)
+        total()
+        p.restore()
 
     def total_change(
         self, p: QPainter, cell: QRectF, f: QFont, step: Step, ms: float, u: float
@@ -4583,6 +4673,7 @@ class StandingsPage(Page):
             riders=riders,
             names_plate_h=names_plate_h,
             stacked=stacked,
+            ordinal_w=widest(decided, place_f),
         )
 
 

@@ -3007,3 +3007,27 @@ def test_a_row_between_slots_keeps_the_gap_under_its_band_clear(qtbot, drawn, mo
     assert gap >= 4
     under = img.pixelColor(round(band.center().x()), round(band.bottom() + gap / 4))
     assert under == t.BG
+
+
+@pytest.mark.parametrize(
+    ("at", "kind", "hidden"),
+    [(100, "penalty", "58"), (200, "penalty", "58"), (300, "sprint", "44")],
+    ids=["100 ms into a first penalty", "200 ms into a first penalty", "300 ms into a sprint"],
+)
+def test_a_total_under_a_chip_an_undo_removes_fades_back_in(qtbot, monkeypatch, at, kind, hidden):
+    """An Undo as a chip covers its total: the chip goes at once, and the
+    total it hid comes back in over UNVEIL_MS from the strength it had,
+    never at full strength in one frame. The table rests as a fresh board."""
+    from madtracker.board.pages import UNVEIL_MS
+
+    prev = table(9)
+    if kind == "penalty":
+        data = scored(prev, {1: -5}, kind="penalty", penalties={1: -5})
+    else:
+        data = scored(prev, SPRINT)
+    _before, after, _rest = undo_frames(qtbot, monkeypatch, prev, data, at)
+    shown = [seen.get(hidden, 0.0) for _rows, seen, _chip, _pen in after]
+    assert 0 < shown[0] < 1, shown
+    full = next(i for i, op in enumerate(shown) if op >= 1)
+    assert (full + 1) * 16 <= UNVEIL_MS + 16, shown
+    assert all(b >= a for a, b in zip(shown, shown[1:], strict=False)), shown

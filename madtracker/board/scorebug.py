@@ -139,6 +139,8 @@ class Frame:
     fade: float = 1.0
     # How far each step's other figures have crossfaded from old to new, 0..1.
     sides: dict[Key, float] = field(default_factory=dict)
+    # Ms into the play.
+    ms: float = 0.0
 
 
 def intro_ms(rows: int) -> float:
@@ -180,7 +182,7 @@ def _frame_at(play: Play, t: float) -> Frame:
             chips[step.key] = local
     k = ease_out(phase(t, _reorder_at(play), REORDER_MS))
     rows = _rows_at(play, k)
-    return Frame(totals, chips, rows, sides=sides)
+    return Frame(totals, chips, rows, sides=sides, ms=t)
 
 
 def _rows_at(play: Play, k: float) -> dict[Key, float]:
@@ -203,7 +205,7 @@ def _quiet_frame_at(play: Play, t: float) -> Frame:
     totals = {s.key: s.new for s in play.steps}
     sides = dict.fromkeys(totals, k)
     rows = _rows_at(play, k)
-    return Frame(totals, {}, rows, k, sides)
+    return Frame(totals, {}, rows, k, sides, t)
 
 
 class ScoreQueue:
