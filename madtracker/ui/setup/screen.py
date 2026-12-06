@@ -272,7 +272,6 @@ class SetupScreen(QWidget):
         self.choose_riders_button = QPushButton("Choose Riders...")
         self.choose_riders_button.clicked.connect(self.choose_riders)
         self.groups_button = QPushButton("Edit Groups...")
-        self.groups_button.setToolTip("Each group's riders and races; rename or merge a group")
         self.groups_button.clicked.connect(self.manage_groups)
         self.roster_count = QLabel("")
         self.roster_count.setObjectName("hint")

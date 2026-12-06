@@ -251,7 +251,7 @@ class Surface(QFrame):
         # that completes the order, so it sits where the scorer's hand
         # already goes.
         self.rest_button = primary_button(REST_TOGETHER_LABEL)
-        self.rest_button.setToolTip("All riders share the next place")
+        self.rest_button.setToolTip("All remaining riders share the next place")
         self.rest_button.clicked.connect(self.rest_together_requested)
         self.final_button = primary_button("Mark Final")
         self.final_button.clicked.connect(self.final_requested)

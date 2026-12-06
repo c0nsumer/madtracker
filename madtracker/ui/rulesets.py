@@ -42,7 +42,6 @@ from madtracker.inputs import clean_line
 from madtracker.scoring import rules as R
 from madtracker.store import Store, StoreError
 from madtracker.ui import style
-from madtracker.ui.about import NOT_USAC
 from madtracker.ui.icons import ask
 from madtracker.ui.look import DIALOG_BASE_PT
 from madtracker.ui.widgets import (
@@ -108,17 +107,11 @@ def parse_table(text: str) -> tuple[int, ...]:
 
 
 NAME_ROLE = Qt.ItemDataRole.UserRole
-# On the controls that change or remove a ruleset, as a tooltip: the
-# scorer asking "will this change last week?" hovers the button.
 BUILT_IN = "Built-in"
-COPY_NOTE = (
-    "A race keeps its own copy of the rules it was created with. Editing or deleting"
-    " a ruleset here never changes a race that already exists."
-)
-BUILTIN_TIP = (
-    f"Point values from the {R.RULEBOOK_CITATION}, and the"
-    f" documented club values for the formats the rulebook has no article for. {NOT_USAC}"
-)
+# The built-in row names its source and edition, and no more: a standard
+# button explains nothing in a tooltip, and the help says that a race
+# keeps the rules it was made with.
+BUILTIN_TIP = f"Point values from the {R.RULEBOOK_CITATION}, and documented club values."
 # The disabled Edit, Rename and Delete buttons say why once.
 BUILTIN_LOCKED_TIP = f"{rulesets.BUILTIN_LABEL} is built in. Duplicate it to change its values."
 
@@ -145,10 +138,7 @@ FIELD_LABELS = {
     "places": "Places",
     "direction": "Direction",
 }
-WORDS_TIP = (
-    "Blank means the rulebook's name. The name goes on the program, the scorer's header,"
-    " the scoreboard, and the results sheet; the description shows under the scorer's header."
-)
+WORDS_TIP = "Blank uses the rulebook's name."
 RESET_TIP = "Fills this tab's values from the rulebook. The names and descriptions stay."
 
 
@@ -219,7 +209,6 @@ class RulesetEditor(QDialog):
 
         self.error = error_label()
         buttons, made = button_row("Save", self.save, self.reject)
-        made["primary"].setToolTip(COPY_NOTE)
 
         top = Form()
         top.addRow("Name", self.name)
@@ -407,8 +396,6 @@ class RulesetsDialog(QDialog):
         close = QPushButton("Close")
         close.clicked.connect(self.accept)
 
-        self.edit_button.setToolTip(COPY_NOTE)
-        self.delete_button.setToolTip(COPY_NOTE)
         self.status = error_label()
 
         # Why Edit and Delete are off for the built-in set, under them, as
@@ -478,12 +465,9 @@ class RulesetsDialog(QDialog):
         name = self.selected_name()
         stored = name is not None and not rulesets.is_builtin(name)
         builtin = name is not None and not stored
-        for button, tip in (
-            (self.edit_button, COPY_NOTE),
-            (self.delete_button, COPY_NOTE),
-        ):
+        for button in (self.edit_button, self.delete_button):
             button.setEnabled(stored)
-            button.setToolTip(BUILTIN_LOCKED_TIP if builtin else tip)
+            button.setToolTip(BUILTIN_LOCKED_TIP if builtin else "")
         self.locked_why.setText(BUILT_IN if builtin else "")
         self.export_button.setEnabled(name is not None)
         self.default_button.setEnabled(

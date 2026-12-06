@@ -2191,8 +2191,7 @@ def test_settings_texture_row_is_the_dropdown_and_its_preview(app, tmp_path):
 
 def test_rulesets_dialog_buttons_in_order_and_close_last(app):
     """Section 11: USAC 2025 and the venue's copies, one column of actions."""
-    from madtracker.ui.about import NOT_USAC
-    from madtracker.ui.rulesets import BUILTIN_LOCKED_TIP, BUILTIN_TIP, COPY_NOTE, RulesetsDialog
+    from madtracker.ui.rulesets import BUILTIN_LOCKED_TIP, BUILTIN_TIP, RulesetsDialog
 
     d = RulesetsDialog(app.store, app.main)
     d.show()
@@ -2207,15 +2206,15 @@ def test_rulesets_dialog_buttons_in_order_and_close_last(app):
         "Set as Default",
         "Close",
     ]
-    # No paragraph on the dialog: the note is the tooltip of what it explains.
+    # No paragraph on the dialog, and a standard button explains nothing in a tooltip.
     d.list.setCurrentRow(d.names().index("Demo house rules"))
-    assert d.edit_button.toolTip() == COPY_NOTE and d.delete_button.toolTip() == COPY_NOTE
+    assert d.edit_button.toolTip() == "" and d.delete_button.toolTip() == ""
     # The built-in row names its source and edition; its disabled buttons say why.
     d.list.setCurrentRow(d.names().index("rulebook"))
     assert d.list.currentItem().text().startswith("USAC 2025 + Club formats")
     assert d.list.currentItem().toolTip() == BUILTIN_TIP
     assert "USA Cycling Rulebook, version 8•25 (effective 2025-Aug-19)" in BUILTIN_TIP
-    assert BUILTIN_TIP.endswith(NOT_USAC), "the one USAC line, the About box's"
+    assert len(BUILTIN_TIP) < 120, "a source and an edition, not a paragraph"
     for b in (d.edit_button, d.delete_button):
         assert not b.isEnabled() and b.toolTip() == BUILTIN_LOCKED_TIP
     d.close()

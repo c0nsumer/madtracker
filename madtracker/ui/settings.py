@@ -327,9 +327,6 @@ class SettingsDialog(QDialog):
         # a folder, such as one a shared drive syncs.
         self.exports = QLineEdit(str(store.get_setting(venue.EXPORT_KEY, "") or ""))
         self.exports.setPlaceholderText(str(documents_dir()))
-        self.exports.setToolTip(
-            "Where Export Results PDF, Export Program PDF, and Export USAC CSV offer to save"
-        )
         pick_exports = QPushButton("Choose...")
         pick_exports.clicked.connect(self._pick_exports)
         exports_row = QHBoxLayout()
@@ -345,7 +342,6 @@ class SettingsDialog(QDialog):
         exports_row.addWidget(self.open_pdfs)
 
         self.rulesets_button = QPushButton("Rulesets...")
-        self.rulesets_button.setToolTip("The point values the venue scores with")
         self.rulesets_button.clicked.connect(self.open_rulesets)
 
         form = Form()
