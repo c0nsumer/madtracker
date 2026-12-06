@@ -3086,9 +3086,20 @@ def test_an_exported_pdf_opens_unless_settings_says_not_to(make_app, tmp_path, q
     # A PDF the system cannot open says so; the file is written all the same.
     quiet.clear()
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    # The box offers the PDF's folder, and the test's answer is its Open Folder.
+    asked = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(lambda url: asked.append(Path(url.toLocalFile())) or len(asked) > 1))  # fmt: skip
+    assert c.export_program() == target
+    assert quiet == ["ask:Export Program PDF"]
+    assert asked == [target, target.parent]
+    # A folder that will not open either says so.
+    quiet.clear()
     monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(lambda url: False))
     assert c.export_program() == target
-    assert quiet == [f"warn:The PDF was written, but it could not be opened:\n{target}"]
+    assert quiet == [
+        "ask:Export Program PDF",
+        f"warn:The folder could not be opened:\n{target.parent}",
+    ]
     # Unticked in Settings and saved, an export opens nothing.
     d = SettingsDialog(c.store, c.data_dir, c.main)
     assert d.open_pdfs.isChecked() and d.open_pdfs.text() == "Open PDFs after export"

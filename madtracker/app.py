@@ -2222,10 +2222,18 @@ class AppController:
 
         if not venue.opens_pdfs(self.store):
             return
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
-            self.main.report_failure(
-                f"The PDF was written, but it could not be opened:\n{path}", title
-            )
+        if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            return
+        from madtracker.ui import icons
+
+        # A laptop with no PDF viewer still has the file: the box offers
+        # its folder, the next place the scorer would go to find it.
+        text = f"The PDF was written, but it could not be opened:\n{path}"
+        applog.warning(f"{title}: {text}")
+        if not icons.ask(self.main, title, text, verb="Open Folder"):
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent))):
+            self.main.report_failure(f"The folder could not be opened:\n{path.parent}", title)
 
     def _open_file_refusal(self, path: Path) -> str | None:
         """Why a save over ``path`` would wreck the open file, or None."""
