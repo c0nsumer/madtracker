@@ -52,7 +52,11 @@ def test_the_tv_and_the_preview_turn_a_new_races_pages_together(board, qtbot):
     assert abs(board._pager.remainingTime() - preview._pager.remainingTime()) < 100
     # A turn on the TV alone, then the next sprint's header: both start on page 1.
     board._turn_page()
-    after = dataclasses.replace(data, header=dataclasses.replace(data.header, status="Next"))
+    # The next sprint brings new totals with its header; a status alone keeps the page.
+    scored = [dataclasses.replace(rows[0], total=rows[0].total + 5), *rows[1:]]
+    after = dataclasses.replace(
+        data, header=dataclasses.replace(data.header, status="Next"), rows=scored
+    )
     for canvas in (board, preview):
         canvas.set_layout("sprint_points", after)
     assert board.pages["sprint_points"].page == preview.pages["sprint_points"].page == 0

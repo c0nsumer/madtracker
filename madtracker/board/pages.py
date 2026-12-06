@@ -2597,7 +2597,10 @@ class StandingsPage(Page):
         self.turned_for_score = False
         shown = self.shown_page() if self.data is not None else None
         if self.data is None or getattr(self.data, "header", None) != getattr(data, "header", None):
-            self.page = 0
+            # A change of status alone leaves the same table up, so the
+            # page in view stays: its riders or teams are still reading it.
+            if not self._redraw(data, self.data):
+                self.page = 0
         fresh = prev is None or self.data is None or self.data.header.race_id != data.header.race_id
         if fresh:
             self.stop_motion()

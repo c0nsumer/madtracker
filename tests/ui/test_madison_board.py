@@ -3077,6 +3077,27 @@ def test_a_sprint_plays_on_the_page_that_holds_most_of_its_scorers(qtbot, drawn,
     assert w.grab().toImage() == rest_on(qtbot, data, 1)
 
 
+@pytest.mark.parametrize("status", ["Final", "Provisional"])
+def test_a_status_change_keeps_the_page_in_view(qtbot, drawn, monkeypatch, status):
+    """Mark Final, Reopen, or End Race Early as a sprint plays on the
+    second page: the play ends there and the page stays, so its teams
+    read what they just watched land; at rest the same holds."""
+    record_chips(monkeypatch)
+    prev = ladder()
+    data = scored(prev, {"Pink": 5, "Silver": 3, "Blue": 2}, status="After Sprint 3 of 4")
+    w, clock = on_page(qtbot, prev, 1)
+    page = w.pages["madison"]
+    w.set_layout("madison", data)
+    frame(w, clock, drawn, 300)
+    last = status_only(data, status)
+    w.set_layout("madison", last)
+    assert page.scoring_now() and page.shown_page() == 1
+    frame(w, clock, drawn, 6000)
+    assert not page.scoring_now() and page.shown_page() == 1
+    w.set_layout("madison", status_only(data, "After Sprint 3 of 4"))
+    assert page.shown_page() == 1
+
+
 def test_a_sprint_whose_page_is_in_view_keeps_it(qtbot, drawn, monkeypatch):
     chips = record_chips(monkeypatch)
     prev = ladder()
