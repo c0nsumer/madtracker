@@ -79,7 +79,7 @@ The Elimination is [USAC 2E](https://assets.usacycling.org/prod/documents/USACyc
 4. Bell 3: Casey goes out.
 5. Final sprint: Blake beats Avery.
 
-Result: 1 Blake, 2 Avery, 3 Casey, 4 Emery, 5 Dana, 6 Finn. The sheet prints Dana's place as 5 with "Did not finish" under the name. The USAC CSV gives Dana place 5. The scoreboard drops Dana from the elimination page and lists 5th on the result page without the words. The Elimination placed Dana, and the DNF code would leave a hole at 5th.
+Result: 1 Blake, 2 Avery, 3 Casey, 4 Emery, 5 Dana, 6 Finn. The sheet prints Dana's place as 5 with "Did not finish" under the name. The USAC CSV gives Dana place 5. Dana is taken off the scoreboard's elimination page and listed 5th on the result page without the words. The Elimination placed Dana, and the DNF code would leave a hole at 5th.
 
 ## Points Race
 
