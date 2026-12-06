@@ -21,6 +21,7 @@ from PySide6.QtCore import QBuffer, QDir, QEvent, QIODevice, QRectF, QSize, Qt, 
 from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -322,6 +323,14 @@ class SettingsDialog(QDialog):
         exports_row.addWidget(self.exports, 1)
         exports_row.addWidget(pick_exports)
 
+        # On the folder's row, not one of its own: another row would put
+        # Save under the taskbar of a 1366 by 768 screen at 125%.
+        self.open_pdfs = QCheckBox("Open PDFs after export")
+        self.open_pdfs.setChecked(venue.opens_pdfs(store))
+        self.open_pdfs.setToolTip("An exported PDF opens in the PDF viewer, ready to print")
+        exports_row.addSpacing(style.SM)
+        exports_row.addWidget(self.open_pdfs)
+
         self.rulesets_button = QPushButton("Rulesets...")
         self.rulesets_button.setToolTip("The point values the venue scores with")
         self.rulesets_button.clicked.connect(self.open_rulesets)
@@ -546,6 +555,7 @@ class SettingsDialog(QDialog):
                 rider_label=self.rider_label.currentData(),
                 accent=self.accent,
                 exports=self.exports.text(),
+                open_pdfs=self.open_pdfs.isChecked(),
             )
         except StoreError as exc:
             # A read-only, busy or full file: said here, and the dialog

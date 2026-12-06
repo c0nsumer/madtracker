@@ -25,6 +25,7 @@ entry names the version shown in About.
 - The scoreboard has a new look, contributed by a rider at the venue. This is a large set of visual improvements: larger names and totals, each Madison team's color carried across its row, and score changes that play on the scoreboard as they happen. The separate sprint card is gone.
 - Settings has **Scoreboard texture**: Slant Strokes, Chevrons, Dots, None, or the venue's own shape from an SVG file, with a small preview beside the dropdown.
 - On a rider or team card, the lap chip ("+1 lap") stays in one place when the card is clicked for a place in a sprint, instead of sliding left to make room for the place badge.
+- An exported PDF now opens in the PDF viewer, ready to print. Settings has **Open PDFs after export** to turn this off. The USAC CSV is never opened.
 
 ## 1.1.5 (2026-Oct-30)
 

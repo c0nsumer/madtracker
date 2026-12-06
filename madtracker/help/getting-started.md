@@ -61,6 +61,7 @@ Click **Settings...** (**File** → **Settings...**; on macOS it's **MadTracker*
   The scoreboard texture is a pattern tiled faintly across the scoreboard's rows. Pick one from the dropdown: Slant Strokes (the default), Chevrons, Dots, or None. To use the venue's own shape, pick **Add from File...** and choose an SVG file with a filled shape. MadTracker uses the file's first shape and ignores its colors. The file's name then appears in the dropdown.
 - **Backup folder**: an extra copy of the data file written when MadTracker is closed. For example, to a USB stick. See [When and where](backups.md#when-and-where).
 - **Exports folder**: where the PDF and CSV exports go by default (see [Results](results.md)). Leave it blank for Documents.
+- **Open PDFs after export**: an exported PDF opens in the laptop's PDF viewer, ready to print. Untick it to export without opening.
 - **Rulesets...**: the point values the venue scores with (see [Rulesets](scoring.md#rulesets)). The built-in ruleset holds scoring based on the USA Cycling rulebook and club rules. For the venue's own values, select it, click **Duplicate...**, then **Edit...**, change the numbers, **Save**. And if desired, set the house rules as default with **Set as Default**. **Export to File...** and **Import from File...** move a ruleset between data files as a `.json` file.
 
 ## Riders

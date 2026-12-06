@@ -3060,6 +3060,46 @@ def test_open_data_folder_opens_the_open_files_folder(make_app, tmp_path, quiet,
     assert quiet == [f"warn:The data folder could not be opened:\n{c.data_path.parent}"]
 
 
+def test_an_exported_pdf_opens_unless_settings_says_not_to(make_app, tmp_path, quiet, monkeypatch):
+    """Settings > Open PDFs after export: on until unticked, kept in the file, and never for the CSV."""
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import QFileDialog
+
+    from madtracker.control import venue
+    from madtracker.ui.settings import SettingsDialog
+
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(lambda url: opened.append(Path(url.toLocalFile())) or True))  # fmt: skip
+    target = tmp_path / "sheet.pdf"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    c = make_app(demo=True, data_dir=tmp_path / "data")
+    assert venue.opens_pdfs(c.store)
+    assert c.export_program() == target and target.exists()
+    assert opened == [target]
+    # A path handed in is not the scorer's save, and the CSV is never opened.
+    assert c.export_program(tmp_path / "given.pdf") == tmp_path / "given.pdf"
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "usac.csv"), "")
+    )
+    c.export_csv()
+    assert opened == [target]
+    # A PDF the system cannot open says so; the file is written all the same.
+    quiet.clear()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(lambda url: False))
+    assert c.export_program() == target
+    assert quiet == [f"warn:The PDF was written, but it could not be opened:\n{target}"]
+    # Unticked in Settings and saved, an export opens nothing.
+    d = SettingsDialog(c.store, c.data_dir, c.main)
+    assert d.open_pdfs.isChecked() and d.open_pdfs.text() == "Open PDFs after export"
+    d.open_pdfs.setChecked(False)
+    assert d.save()
+    assert not venue.opens_pdfs(c.store)
+    quiet.clear()
+    assert c.export_program() == target
+    assert quiet == []
+
+
 def test_a_click_redraws_in_place_and_shows_what_the_file_holds(make_app, tmp_path):
     """Every click redraws the window; widgets made and styled anew per click
     are what cost a Windows laptop most. The cards and the program rows

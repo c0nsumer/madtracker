@@ -2206,6 +2206,27 @@ class AppController:
             return None
         return Path(chosen)
 
+    def _show_exported(self, title: str, path: Path) -> None:
+        """Open a PDF the scorer just saved through the save box, unless Settings says not to.
+
+        A scorer who exports a sheet most often prints it next, so it
+        opens in the PDF viewer, ready to print.
+
+        Only a PDF: the USAC CSV would open in a spreadsheet program,
+        which must never rewrite it.
+        """
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        from madtracker.control import venue
+
+        if not venue.opens_pdfs(self.store):
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.main.report_failure(
+                f"The PDF was written, but it could not be opened:\n{path}", title
+            )
+
     def _open_file_refusal(self, path: Path) -> str | None:
         """Why a save over ``path`` would wreck the open file, or None."""
         from madtracker.control.backups import open_file_refusal
@@ -2280,6 +2301,7 @@ class AppController:
         elif race_id is None:
             whole = True
         races = None if whole else [race_id]
+        asked = path is None
         if path is None:
             if whole:
                 suggested = default_file_name(self.event, "pdf")
@@ -2316,6 +2338,8 @@ class AppController:
                 f"The PDF was written, but its font has no letters for some of these, so they"
                 f" show as ? in their place:\n{shown}",
             )
+        if asked:
+            self._show_exported("Export Results PDF", path)
         return path
 
     def open_standings(self) -> None:
@@ -2350,6 +2374,7 @@ class AppController:
         if self.store is None:
             return None
         missing: list[str] = []
+        asked = path is None
         try:
             if path is None:
                 # The suggested name reads the file, so a refusal there is
@@ -2373,6 +2398,8 @@ class AppController:
                 f"The PDF was written, but its font has no letters for some of these, so they"
                 f" show as ? in their place:\n{shown}",
             )
+        if asked:
+            self._show_exported(title, path)
         return path
 
     def export_program(self, path=None) -> Path | None:
@@ -2388,6 +2415,7 @@ class AppController:
         if self.event is None or self.store is None:
             self.main.report_failure("Open an event before exporting its program.", title="Export")
             return None
+        asked = path is None
         if path is None:
             path = self._export_path(
                 "Export Program PDF", default_file_name(self.event, "program"), "PDF Files (*.pdf)"
@@ -2409,6 +2437,8 @@ class AppController:
                 f"The PDF was written, but its font has no letters for some of these, so they"
                 f" show as ? in their place:\n{shown}",
             )
+        if asked:
+            self._show_exported("Export Program PDF", path)
         return path
 
     def export_csv(self, path=None) -> Path | None:

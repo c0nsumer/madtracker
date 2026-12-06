@@ -52,6 +52,19 @@ def _deferred_deletes(qapp):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_viewer(monkeypatch):
+    """No test opens a file or a link in a real program.
+
+    An exported PDF opens in the system's viewer by default, so an export
+    through a patched save box would start one on the machine running the
+    suite. A test that checks what is opened patches this again.
+    """
+    from PySide6.QtGui import QDesktopServices
+
+    monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(lambda url: True))
+
+
+@pytest.fixture(autouse=True)
 def _no_slow_disk_box(monkeypatch):
     """No test measures the disk, so no test sees the Slow Disk box uninvited.
 

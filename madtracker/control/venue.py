@@ -36,6 +36,7 @@ BACKUP_KEY = "backup/dir"
 # Where the exports are offered to be saved; Documents until the venue
 # chooses.
 EXPORT_KEY = "export/dir"
+OPEN_PDFS_KEY = "export/open_pdfs"
 # How the scoreboard names a rider (design section 10): names only,
 # bibs and names, or bibs only. A venue whose announcers call riders
 # by name picks names.
@@ -164,6 +165,11 @@ def chosen_export_dir(store: Store) -> Path | None:
     return Path(chosen) if chosen else None
 
 
+def opens_pdfs(store: Store) -> bool:
+    """Whether an exported PDF opens in the PDF viewer, ready to print. On until turned off."""
+    return bool(store.get_setting(OPEN_PDFS_KEY, True))
+
+
 def export_dir(store: Store) -> Path:
     """Where an export's save dialog opens: the chosen folder while it exists, else Documents.
 
@@ -206,6 +212,7 @@ def save(
     rider_label: str | None = None,
     accent: str | None = None,
     exports: str | None = None,
+    open_pdfs: bool | None = None,
 ) -> None:
     """Write the venue settings.
 
@@ -213,7 +220,7 @@ def save(
     placeholder) unless ``keep_logo`` is set. ``rider_label`` is one of
     RIDER_LABELS; left None it stays as it was, as do ``accent`` and
     ``exports`` (the folder the exports are offered in; blank means
-    Documents) when None. ``texture`` replaces the stored texture (None
+    Documents) and ``open_pdfs`` when None. ``texture`` replaces the stored texture (None
     clears the stored shape) only when ``keep_texture`` is off, so a
     caller that does not mention it leaves it alone. ``texture_pattern``
     stays as it was when None.
@@ -241,6 +248,8 @@ def save(
         values[RIDER_LABEL_KEY] = rider_label
     if exports is not None:
         values[EXPORT_KEY] = exports.strip()
+    if open_pdfs is not None:
+        values[OPEN_PDFS_KEY] = bool(open_pdfs)
     if accent is not None:
         accent = accent.strip().casefold() or DEFAULT_ACCENT
         if accent not in ACCENT_HEXES:
@@ -255,6 +264,7 @@ SETTING_KEYS = (
     NAME_KEY,
     BACKUP_KEY,
     EXPORT_KEY,
+    OPEN_PDFS_KEY,
     RIDER_LABEL_KEY,
     ACCENT_KEY,
     TEXTURE_KEY,
