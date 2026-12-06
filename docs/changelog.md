@@ -43,6 +43,7 @@ entry names the version shown in About.
 - On the scoreboard, a rider's sprint points, laps, and penalty fade to their new figures as the chip drops onto the total, instead of changing after the new total appears. Only the total moves.
 - On a rider or team card, the lap chip ("+1 lap") stays in one place when the card is clicked for a place in a sprint, instead of sliding left to make room for the place badge.
 - The first rider put out of an Elimination moves to the red Eliminated card too. The scoreboard clears the start list, the riders come in with the one put out still among them, and then that rider moves as later riders do.
+- On a scoreboard table longer than one page, each sprint, lap, or penalty plays on the page that holds most of the riders or teams who scored, turning to it if needed. A row that moves to another page slides up or down toward its new place, off the top or off the bottom.
 
 ## 1.1.5 (2026-Oct-30)
 

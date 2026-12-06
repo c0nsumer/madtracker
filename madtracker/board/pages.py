@@ -2343,12 +2343,32 @@ class TurnRow(NamedTuple):
     leader: bool
 
 
+class Orders(NamedTuple):
+    """The whole table's order before and after a change, and the page a play reads it on.
+
+    ``lo`` is the index of the page's first row and ``rows`` the rows a page holds.
+    """
+
+    before: list[Key]
+    after: list[Key]
+    lo: int
+    rows: int
+
+    @property
+    def shown_before(self) -> list[Key]:
+        return self.before[self.lo : self.lo + self.rows]
+
+    @property
+    def shown_after(self) -> list[Key]:
+        return self.after[self.lo : self.lo + self.rows]
+
+
 def reorder_progress(play: Play, frame: Frame) -> float:
     """How far the rows have slid to their new order, 0 to 1; 0 for a play that keeps its order."""
-    after = {k: j for j, k in enumerate(play.after)}
-    for i, k in enumerate(play.before):
-        if after[k] != i:
-            return (frame.rows[k] - i) / (after[k] - i)
+    for k in play.before:
+        i, j = play.slot_before(k), play.slot_after(k)
+        if j != i:
+            return (frame.rows[k] - i) / (j - i)
     return 0.0
 
 
@@ -2359,7 +2379,7 @@ def place_progress(play: Play, frame: Frame) -> float:
     score, whose table comes in already in its new order) has no slide,
     so its places turn as its last total rises in and stand when it lands.
     """
-    if play.before != play.after:
+    if play.reorders:
         return reorder_progress(play, frame)
     last = play.steps[-1]
     ms = frame.chips.get(last.key)
@@ -2374,9 +2394,10 @@ def row_stripe(play: Play, key: Key, at: float) -> float:
     The stripe belongs to the slot on the page, odd slots light, so a
     row that lands takes its new slot's tone. A sliding row's tone moves
     from its old slot's to its new one's as far as it has slid, so
-    neither end of the slide flashes.
+    neither end of the slide flashes. A slot above the page keeps the
+    alternation, so a row coming over the top reads as the page's next.
     """
-    i, j = play.before.index(key), play.after.index(key)
+    i, j = play.slot_before(key), play.slot_after(key)
     if i == j:
         return i % 2
     k = min(1.0, max(0.0, (at - i) / (j - i)))
@@ -2406,6 +2427,9 @@ class StandingsPage(Page):
     """
 
     page = 0
+    # Whether the last payload's scoring turned the table to another page,
+    # so the board's pager starts its count over from the turn.
+    turned_for_score = False
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -2443,6 +2467,7 @@ class StandingsPage(Page):
     def set_data(self, data, prev=None) -> None:
         now = self.now()
         self._settle(now)
+        self.turned_for_score = False
         shown = self.shown_page() if self.data is not None else None
         if self.data is None or getattr(self.data, "header", None) != getattr(data, "header", None):
             self.page = 0
@@ -2464,6 +2489,14 @@ class StandingsPage(Page):
         if data.scored is not None and same_race:
             if isinstance(prev, PreRace):
                 self._turn_from_start_list(data, prev, now)
+            elif not self.rotates():
+                # The entry plays on the page that holds the most of its
+                # scorers, so the stands see their chips; the earlier page on
+                # a tie. The page in view stays when it is that page.
+                page = self._page_for(data, prev)
+                if page is not None:
+                    self.page = page
+                    self.turned_for_score = shown is not None and page != shown
             # New scoring with nothing in view to play (every entrant that
             # scored is on another page, or no total changed) updates
             # quietly: it leaves what plays alone, and shows when that ends.
@@ -2539,15 +2572,22 @@ class StandingsPage(Page):
         self._rotation_from = now
         self._held = 0.0
         if not self.teams():
-            self.page = max(range(self.page_count()), key=lambda pg: self._steps_on(data, prev, pg))
+            self.page = self._page_for(data, prev) or 0
         page, per_page = self.shown_page(), self.per_page()
         rows = len(data.rows[page * per_page : (page + 1) * per_page])
         picture = self.start_list_picture()
         self._turn = Turn(start=now, picture=picture, rows=rows, page=page)
         self._ticker.poke()
 
-    def _steps_on(self, data: Standings, prev: PreRace, page: int) -> int:
-        """How many of the first score's changes would play on ``page``."""
+    def _page_for(self, data: Standings, prev: Standings | PreRace) -> int | None:
+        """The page whose rows, in ``prev``'s order, hold the most of the entry's
+        changes, the earlier page on a tie; None when no page holds one."""
+        counts = [self._steps_on(data, prev, pg) for pg in range(self.page_count())]
+        best = max(range(len(counts)), key=counts.__getitem__)
+        return best if counts[best] else None
+
+    def _steps_on(self, data: Standings, prev: Standings | PreRace, page: int) -> int:
+        """How many of the entry's changes would play on ``page``."""
         built = self._play_for(data, prev, page)
         return len(built[0].steps) if built is not None else 0
 
@@ -2617,7 +2657,8 @@ class StandingsPage(Page):
         scored on another page goes straight to its new values, and one
         whose total did not change has no step. None when no step is left.
         """
-        olds, places, rows, shown_before, shown_after, page = self._orders(data, prev, page)
+        olds, places, rows, order, page = self._orders(data, prev, page)
+        shown_before = order.shown_before
         steps: list[Step] = []
         for k in dict.fromkeys(tuple(k) for k in data.scored.keys):
             row = rows.get(k)
@@ -2629,7 +2670,7 @@ class StandingsPage(Page):
                 steps.append(Step(k, old_total, row.total, old_laps, row.laps))
         if not steps:
             return None
-        return self._built(data, steps, olds, places, shown_before, shown_after, page)
+        return self._built(data, steps, olds, places, order, page)
 
     def _quiet_for(self, data: Standings, prev) -> tuple[Play, Scene] | None:
         """The quiet play from ``prev``'s table to ``data``'s, on the page in view.
@@ -2652,23 +2693,23 @@ class StandingsPage(Page):
 
         if entrants(prev) != entrants(data):
             return None
-        olds, places, rows, shown_before, shown_after, page = self._orders(data, prev)
+        olds, places, rows, order, page = self._orders(data, prev)
         steps = []
-        for k in shown_before:
+        for k in order.shown_before:
             row, old = rows[k], olds[k]
             figures = (row.total, row.laps, row.penalty, sprint_points(row))
             if figures != (old.total, old.laps, old.penalty, sprint_points(old)):
                 steps.append(Step(k, old.total, row.total, old.laps, row.laps))
-        if not steps and shown_before == shown_after:
+        if not steps and order.shown_before == order.shown_after:
             return None
-        return self._built(data, steps, olds, places, shown_before, shown_after, page, quiet=True)
+        return self._built(data, steps, olds, places, order, page, quiet=True)
 
     def _orders(self, data: Standings, prev: Standings | PreRace, page: int | None = None):
         """What a play from ``prev``'s table to ``data``'s reads, for the entrants on ``page``.
 
         ``prev``'s rows and places by key, ``data``'s rows by key, the
-        rows on the page before and after, and the page (the one in view
-        unless given). The first score of a race plays from the start
+        table's order before and after (``Orders``), and the page (the one
+        in view unless given). The first score of a race plays from the start
         list: every rider or team at 0, already in the order the score
         leaves them. The stands have seen no table yet, so a first look in
         one order and a reorder to another would read as two tables; the
@@ -2692,8 +2733,7 @@ class StandingsPage(Page):
         per_page = self.per_page()
         if page is None:
             page = self.shown_page()
-        lo, hi = page * per_page, (page + 1) * per_page
-        return olds, places, rows, before[lo:hi], new_order[lo:hi], page
+        return olds, places, rows, Orders(before, new_order, page * per_page, per_page), page
 
     @staticmethod
     def _built(
@@ -2701,19 +2741,33 @@ class StandingsPage(Page):
         steps: list[Step],
         olds: dict[Key, StandingRow],
         places: dict[Key, str],
-        shown_before: list[Key],
-        shown_after: list[Key],
+        order: Orders,
         page: int,
         quiet: bool = False,
     ) -> tuple[Play, Scene]:
         """The play of ``steps`` and its scene."""
-        # Both orders hold every row drawn: a row that moves onto the page
-        # in the reorder starts below it, and one that leaves ends below it.
+        # Both orders hold every row drawn. A row that moves onto the page
+        # comes from the side of the page it stood on: over the top from an
+        # earlier page, from under the last row from a later one. A row that
+        # leaves goes the way its new place lies, so a rise reads as a rise.
+        shown_before, shown_after = order.shown_before, order.shown_after
+        on_before, on_after = set(shown_before), set(shown_after)
+        lo, hi = order.lo, order.lo + order.rows
         play = Play(
             steps=tuple(steps),
-            before=(*shown_before, *(k for k in shown_after if k not in shown_before)),
-            after=(*shown_after, *(k for k in shown_before if k not in shown_after)),
+            before=(
+                *(k for k in order.before[:lo] if k in on_after),
+                *shown_before,
+                *(k for k in order.before[hi:] if k in on_after),
+            ),
+            after=(
+                *(k for k in order.after[:lo] if k in on_before),
+                *shown_after,
+                *(k for k in order.after[hi:] if k in on_before),
+            ),
             quiet=quiet,
+            above_before=sum(k in on_after for k in order.before[:lo]),
+            above_after=sum(k in on_before for k in order.after[:lo]),
         )
         penalties = {k: r.penalty for k, r in olds.items()}
         sprints = {k: sprint_points(r) for k, r in olds.items()}
@@ -3137,7 +3191,8 @@ class StandingsPage(Page):
         landed = not frame.chips and all(frame.totals[s.key] == s.new for s in play.steps)
         clip = len(play.before) > self.per_page()
         if clip:
-            # A row moving onto the page or off it slides in or out below the last row.
+            # A row moving onto the page or off it slides in over the top or
+            # under the last row, as its place says, and stays inside the rows.
             p.save()
             p.setClipRect(QRectF(0, lay.rows_top, self.width(), bottom - lay.rows_top))
         for k in play.before:
@@ -3203,10 +3258,10 @@ class StandingsPage(Page):
         moved = frame.fade if play.quiet else place_progress(play, frame)
         for slot in range(min(self.per_page(), len(play.before))):
             rect = QRectF(x, top + slot * pitch, w, h)
-            after = rows.get(play.after[slot])
+            after = rows.get(play.at_after(slot))
             new = (ordinal(after.rank) if decided else str(after.rank)) if after else ""
             new_ink = place_ink(new)
-            was = play.before[slot]
+            was = play.at_before(slot)
             old = scene.places.get(was)
             # A place the scene does not hold is drawn as it will stand.
             old_ink = place_ink(old, was in scene.leaders) if old is not None else new_ink
@@ -3421,7 +3476,10 @@ class StandingsPage(Page):
         ends = {row_key(r): r for r in scene.end.rows}
         steps = {s.key: s for s in play.steps}
         out = []
-        for k in play.before[: turn.rows]:
+        for slot in range(turn.rows):
+            k = play.at_before(slot)
+            if k is None:
+                break
             row = ends[k]
             place = scene.places.get(k, str(row.rank))
             step = steps.get(k)
@@ -3459,14 +3517,16 @@ class StandingsPage(Page):
         since, per_page = self.since(), self.per_page()
         clip = len(play.before) > per_page
         if clip:
-            # A row moving onto the page or off it slides in or out below the last row.
+            # A row moving onto the page or off it slides in over the top or
+            # under the last row, as its place says, and stays inside the rows.
             p.save()
             p.setClipRect(QRectF(0, lay.rows_top, self.width(), bottom - lay.rows_top))
-        for i, k in enumerate(play.before):
+        for k in play.before:
             row = rows.get(k)
             if row is None:
                 continue
             y = lay.rows_top + frame.rows[k] * pitch
+            i = max(0, play.slot_before(k))
             look = rotation.look(since, i, per_page) if self.rotates() else rotation.NAMES
             shown = frame.totals.get(k, row.total)
             total = None if k in frame.chips else (row.status or total_text(shown))

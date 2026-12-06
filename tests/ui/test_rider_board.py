@@ -1007,7 +1007,7 @@ def test_a_penalty_crossfades_its_figure_as_the_chip_slams(qtbot, monkeypatch):
     assert w.grab().toImage() == fresh.grab().toImage()
 
 
-def test_a_rider_scoring_off_the_shown_page_updates_quietly(qtbot, drawn, monkeypatch):
+def test_a_rider_scoring_off_the_shown_page_turns_the_table_to_them(qtbot, drawn, monkeypatch):
     chips = record_score_chips(monkeypatch)
     prev = table(18)
     w, clock = playing(qtbot, prev)
@@ -1017,10 +1017,12 @@ def test_a_rider_scoring_off_the_shown_page_updates_quietly(qtbot, drawn, monkey
     lapped = scored(prev, {17: 10}, kind="lap_gained", laps={17: 1})
     w.set_layout("sprint_points", lapped)
     at = frame(w, clock, drawn, 100)
-    assert not chips and not page.scoring_now()
-    assert name(17) not in at
-    # A sprint with riders on both pages plays only the one in view, and
+    assert [c[0] for c in chips] == ["+10"] and page.scoring_now()
+    assert name(17) in at and page.shown_page() == 1
+    frame(w, clock, drawn, 5000)
+    # A sprint with one rider on each page plays on the earlier page, and
     # the page does not turn while it plays.
+    chips.clear()
     data = scored(lapped, {1: 5, 13: 3}, status="After Sprint 3 of 8")
     w.set_layout("sprint_points", data)
     frame(w, clock, drawn, clock.now() + 100)
@@ -1029,6 +1031,124 @@ def test_a_rider_scoring_off_the_shown_page_updates_quietly(qtbot, drawn, monkey
     at = frame(w, clock, drawn, clock.now() + 3000)
     assert {c[0] for c in chips} == {"+5"}
     assert name(13) not in at and name(1) in at
+
+
+def to_page(w, page: int) -> None:
+    for _ in range(page):
+        w._turn_page()
+
+
+def rest_on(qtbot, data, page: int) -> QImage:
+    """The board a fresh feed of ``data`` draws on ``page``, with no clock."""
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
+    to_page(fresh, page)
+    return fresh.grab().toImage()
+
+
+def y_of(at: dict, i: int) -> float:
+    return at[name(i)][0].center().y()
+
+
+ONE_STEP = scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+
+
+def test_a_rider_rising_off_the_page_in_view_leaves_over_the_top(qtbot, drawn, monkeypatch):
+    """Seen from the second page, a rider whose lap takes them to the lead
+    slides up and off the top, under the headings, and the first page's last
+    rider comes in over the top. The headings stand untouched throughout,
+    and at rest the board is a fresh one."""
+    chips = record_score_chips(monkeypatch)
+    prev = table(18)
+    data = scored(prev, {13: 40}, kind="lap_gained", laps={13: 1})
+    w, clock = playing(qtbot, prev)
+    page = w.pages["sprint_points"]
+    to_page(w, 1)
+    w.grab()
+    heads = round(page._rider_layout[1].rows_top) - 1
+
+    def headings() -> QImage:
+        return page.grab().toImage().copy(0, 0, page.width(), heads)
+
+    still = headings()
+    w.set_layout("sprint_points", data)
+    at = frame(w, clock, drawn, 100)
+    assert [c[0] for c in chips] == ["+40"] and page.shown_page() == 1
+    start, top = y_of(at, 13), y_of(at, 9)
+    pitch = y_of(at, 10) - top
+    assert y_of(at, 8) == pytest.approx(top - pitch, abs=1)
+    mid = frame(w, clock, drawn, ONE_STEP + scorebug.REORDER_MS / 2)
+    assert y_of(mid, 13) < start and top - pitch < y_of(mid, 8) < top
+    assert headings() == still
+    end = frame(w, clock, drawn, ONE_STEP + scorebug.REORDER_MS - 1)
+    assert y_of(end, 13) < top - 0.9 * pitch
+    assert y_of(end, 8) == pytest.approx(top, abs=2)
+    assert headings() == still
+    frame(w, clock, drawn, ONE_STEP + scorebug.REORDER_MS + 50)
+    assert not page.scoring_now() and page.shown_page() == 1
+    assert w.grab().toImage() == rest_on(qtbot, data, 1)
+    # The Undo, quiet, brings the rider back over the top.
+    w.set_layout("sprint_points", copy.deepcopy(prev))
+    at = frame(w, clock, drawn, clock.now())
+    assert y_of(at, 13) == pytest.approx(top - pitch, abs=1)
+    mid = frame(w, clock, drawn, clock.now() + scorebug.REORDER_MS / 2)
+    assert y_of(mid, 13) > top - pitch and y_of(mid, 8) < top
+    assert headings() == still
+    frame(w, clock, drawn, clock.now() + scorebug.REORDER_MS)
+    assert w.grab().toImage() == rest_on(qtbot, prev, 1)
+
+
+def test_a_rider_falling_onto_the_page_in_view_comes_in_over_the_top(qtbot, drawn):
+    """A penalty moved quietly, seen from the second page: the rider who
+    falls from the first page comes in from above, and the one who rises
+    to the first page leaves over the top."""
+    prev = table(18)
+    penalized = scored(prev, {4: -40}, kind="penalty", penalties={4: -40})
+    penalized.scored = None
+    w, clock = playing(qtbot, prev)
+    to_page(w, 1)
+    w.set_layout("sprint_points", penalized)
+    at = frame(w, clock, drawn, 0)
+    top = y_of(at, 9)
+    pitch = y_of(at, 10) - top
+    assert y_of(at, 4) == pytest.approx(top - pitch, abs=1)
+    mid = frame(w, clock, drawn, scorebug.REORDER_MS / 2)
+    assert y_of(mid, 9) < top and y_of(mid, 4) > top - pitch
+    frame(w, clock, drawn, scorebug.REORDER_MS + 50)
+    assert w.grab().toImage() == rest_on(qtbot, penalized, 1)
+
+
+def test_a_sprint_plays_on_the_page_that_holds_most_of_its_riders(qtbot, drawn, monkeypatch):
+    chips = record_score_chips(monkeypatch)
+    prev = table(18)
+    data = scored(prev, {12: 5, 15: 3, 2: 2}, status="After Sprint 3 of 8")
+    w, clock = playing(qtbot, prev)
+    page = w.pages["sprint_points"]
+    w.set_layout("sprint_points", data)
+    assert page.turned_for_score
+    at = frame(w, clock, drawn, 100)
+    assert name(12) in at and name(2) not in at
+    frame(w, clock, drawn, scorebug.STEP_GAP_MS + 100)
+    frame(w, clock, drawn, 2 * scorebug.STEP_GAP_MS + 100)
+    assert {c[0] for c in chips} == {"+5", "+3"}
+    frame(w, clock, drawn, 6000)
+    assert page.shown_page() == 1
+    assert w.grab().toImage() == rest_on(qtbot, data, 1)
+
+
+def test_a_sprint_tied_across_pages_plays_on_the_earlier_one(qtbot, drawn, monkeypatch):
+    """Three pages of eleven, the third in view: one rider scores on each
+    of the second and third, and the sprint plays on the second."""
+    chips = record_score_chips(monkeypatch)
+    prev = table(33)
+    w, clock = playing(qtbot, prev)
+    page = w.pages["sprint_points"]
+    assert page.page_count() == 3 and page.per_page() == 11
+    to_page(w, 2)
+    w.set_layout("sprint_points", scored(prev, {15: 5, 25: 3}, status="After Sprint 3 of 8"))
+    assert page.shown_page() == 1
+    frame(w, clock, drawn, 100)
+    frame(w, clock, drawn, scorebug.STEP_GAP_MS + 100)
+    assert {c[0] for c in chips} == {"+5"}
 
 
 def test_a_sprint_plays_on_the_table_alone_clocked_or_at_rest(qtbot, drawn, monkeypatch):

@@ -2518,7 +2518,7 @@ def test_another_data_file_plays_nothing_from_the_last_files_races(qtbot, drawn)
     assert "+3" not in at and "+5" not in at and "14" in at
 
 
-def test_a_team_scoring_off_the_shown_page_updates_quietly(qtbot, drawn):
+def test_a_team_scoring_off_the_shown_page_turns_the_table_to_it(qtbot, drawn):
     from madtracker.board import scorebug
 
     pink = [surname(NAMES[b]) for b in key("Pink")]
@@ -2528,13 +2528,235 @@ def test_a_team_scoring_off_the_shown_page_updates_quietly(qtbot, drawn):
     assert not set(pink) & set(frame(w, clock, drawn, 50))
     w.set_layout("madison", scored(prev, {"Pink": 20}, kind="lap_gained", laps={"Pink": 1}))
     at = frame(w, clock, drawn, 100)
-    assert "+20" not in at and set(pink) <= set(at)
-    assert not w.pages["madison"].scoring_now()
-    # A sprint scored on both pages plays only the team in view.
+    assert "+20" in at and set(pink) <= set(at)
+    assert w.pages["madison"].scoring_now()
+    # A sprint scored on both pages, one team on each, plays on the earlier page.
     w2, clock2 = playing(qtbot, prev)
+    w2._turn_page()
     w2.set_layout("madison", scored(prev, {"Red": 5, "Pink": 3}))
     assert "+5" in frame(w2, clock2, drawn, 100)
     assert "+3" not in frame(w2, clock2, drawn, scorebug.STEP_GAP_MS + 100)
+
+
+def ladder() -> P.Standings:
+    """Twelve teams on two pages of six, each total two below the one above."""
+    rows = [
+        P.StandingRow(rank=i + 1, entry=team(*TEAMS[i]), sprints=[], laps=0, total=60 - 2 * i)
+        for i in range(12)
+    ]
+    header = P.Header("2 Mile Madison", "Group A", "After Sprint 2 of 4")
+    return P.Standings(header=header, sprint_count=4, rows=rows, current_sprint=2)
+
+
+def team_y(at: dict, color: str) -> float:
+    """The middle of ``color``'s row as drawn, by its first rider's surname."""
+    return at[surname(NAMES[key(color)[0]])][0].center().y()
+
+
+def on_page(qtbot, prev, page: int):
+    """A clocked twelve-team board showing ``prev`` on ``page`` (0 or 1)."""
+    w, clock = playing(qtbot, prev)
+    for _ in range(page):
+        w._turn_page()
+    return w, clock
+
+
+def rest_on(qtbot, data, page: int):
+    """The board a fresh feed of ``data`` draws on ``page``, with no clock."""
+    fresh = render(qtbot, "madison", quiet(copy.deepcopy(data)))
+    for _ in range(page):
+        fresh._turn_page()
+    return fresh.grab().toImage()
+
+
+ONE_STEP = scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+
+
+def test_a_team_rising_off_the_page_in_view_leaves_over_the_top(qtbot, drawn, monkeypatch):
+    """Seen from the second page, a team whose lap takes it to the first
+    slides up and off the top, and the first page's last team, pushed
+    down a place, comes in over the top. At rest the board is a fresh one."""
+    chips = record_chips(monkeypatch)
+    prev = ladder()
+    data = scored(prev, {"Silver": 20}, kind="lap_gained", laps={"Silver": 1})
+    w, clock = on_page(qtbot, prev, 1)
+    w.set_layout("madison", data)
+    at = frame(w, clock, drawn, 100)
+    assert [c[0] for c in chips] == ["+20"]
+    start, top = team_y(at, "Silver"), team_y(at, "Purple")
+    pitch = team_y(at, "White") - top
+    # Green waits above the page, a slot over its top row.
+    assert team_y(at, "Green") == pytest.approx(top - pitch, abs=1)
+    mid = frame(w, clock, drawn, ONE_STEP + scorebug.REORDER_MS / 2)
+    assert team_y(mid, "Silver") < start
+    assert top - pitch < team_y(mid, "Green") < top
+    end = frame(w, clock, drawn, ONE_STEP + scorebug.REORDER_MS - 1)
+    assert team_y(end, "Silver") < top - 0.9 * pitch
+    assert team_y(end, "Green") == pytest.approx(top, abs=2)
+    frame(w, clock, drawn, ONE_STEP + scorebug.REORDER_MS + 50)
+    assert not w.pages["madison"].scoring_now() and w.pages["madison"].shown_page() == 1
+    assert w.grab().toImage() == rest_on(qtbot, data, 1)
+    # The Undo, quiet, brings Silver back over the top and Green leaves the same way.
+    w.set_layout("madison", quiet(prev))
+    at = frame(w, clock, drawn, clock.now() + 1)
+    assert team_y(at, "Silver") < top and team_y(at, "Green") == pytest.approx(top, abs=2)
+    mid = frame(w, clock, drawn, clock.now() + scorebug.REORDER_MS / 2)
+    assert team_y(mid, "Green") < top and team_y(mid, "Silver") > top - pitch
+    frame(w, clock, drawn, clock.now() + scorebug.REORDER_MS)
+    assert w.grab().toImage() == rest_on(qtbot, prev, 1)
+
+
+def test_a_team_rising_onto_the_page_in_view_comes_up_from_below(qtbot, drawn, monkeypatch):
+    """Seen from the first page, a second-page team that scores its way to
+    the lead rises in from under the last row, and the team it pushes off
+    the page leaves the same way."""
+    chips = record_chips(monkeypatch)
+    prev = ladder()
+    data = scored(prev, {"Blue": 5, "Red": 3, "Silver": 30})
+    w, clock = on_page(qtbot, prev, 0)
+    w.set_layout("madison", data)
+    at = frame(w, clock, drawn, 100)
+    top, last = team_y(at, "Blue"), team_y(at, "Green")
+    pitch = team_y(at, "Red") - top
+    assert team_y(at, "Silver") == pytest.approx(last + pitch, abs=1)
+    frame(w, clock, drawn, scorebug.STEP_GAP_MS + 100)
+    assert {c[0] for c in chips} == {"+5", "+3"}
+    reorder = scorebug.STEP_GAP_MS + ONE_STEP
+    mid = frame(w, clock, drawn, reorder + scorebug.REORDER_MS / 2)
+    assert top < team_y(mid, "Silver") < last
+    assert team_y(mid, "Green") > last
+    frame(w, clock, drawn, reorder + scorebug.REORDER_MS + 50)
+    assert w.grab().toImage() == rest_on(qtbot, data, 0)
+
+
+def test_a_team_falling_off_a_page_leaves_below_and_comes_in_over_the_top(qtbot, drawn):
+    """A penalty seen from the first page sends Black off the bottom; the
+    same fall moved quietly, seen from the second page, brings it in over
+    the top while the team that rises leaves over the top."""
+    prev = ladder()
+    penalized = scored(prev, {"Black": -20}, kind="penalty")
+    w, clock = on_page(qtbot, prev, 0)
+    w.set_layout("madison", penalized)
+    at = frame(w, clock, drawn, 100)
+    start, last = team_y(at, "Black"), team_y(at, "Green")
+    mid = frame(w, clock, drawn, ONE_STEP + scorebug.REORDER_MS / 2)
+    assert team_y(mid, "Black") > start
+    end = frame(w, clock, drawn, ONE_STEP + scorebug.REORDER_MS - 1)
+    assert team_y(end, "Black") > last
+    # The same fall, quiet (a correction), from the second page.
+    w2, clock2 = on_page(qtbot, prev, 1)
+    w2.set_layout("madison", quiet(penalized))
+    at = frame(w2, clock2, drawn, 0)
+    top = team_y(at, "Purple")
+    pitch = team_y(at, "White") - top
+    assert team_y(at, "Black") == pytest.approx(top - pitch, abs=2)
+    mid = frame(w2, clock2, drawn, scorebug.REORDER_MS / 2)
+    assert team_y(mid, "Purple") < top and team_y(mid, "Black") > top - pitch
+    frame(w2, clock2, drawn, scorebug.REORDER_MS + 50)
+    assert w2.grab().toImage() == rest_on(qtbot, penalized, 1)
+
+
+def test_a_sprint_plays_on_the_page_that_holds_most_of_its_scorers(qtbot, drawn, monkeypatch):
+    """From the first page, a sprint that two second-page teams and one
+    first-page team score turns the table to the second page and plays
+    their chips there; the first-page team updates quietly."""
+    chips = record_chips(monkeypatch)
+    prev = ladder()
+    data = scored(prev, {"Pink": 5, "Silver": 3, "Blue": 2}, status="After Sprint 3 of 4")
+    w, clock = on_page(qtbot, prev, 0)
+    page = w.pages["madison"]
+    w.set_layout("madison", data)
+    assert page.turned_for_score
+    at = frame(w, clock, drawn, 100)
+    assert "+5" in at and surname(NAMES[key("Pink")[0]]) in at
+    assert surname(NAMES[key("Blue")[0]]) not in at
+    frame(w, clock, drawn, scorebug.STEP_GAP_MS + 100)
+    frame(w, clock, drawn, 2 * scorebug.STEP_GAP_MS + 100)
+    assert {c[0] for c in chips} == {"+5", "+3"}
+    frame(w, clock, drawn, 6000)
+    assert not page.scoring_now() and page.shown_page() == 1
+    assert w.grab().toImage() == rest_on(qtbot, data, 1)
+
+
+def test_a_sprint_whose_page_is_in_view_keeps_it(qtbot, drawn, monkeypatch):
+    chips = record_chips(monkeypatch)
+    prev = ladder()
+    data = scored(prev, {"Pink": 5, "Silver": 3, "Blue": 2}, status="After Sprint 3 of 4")
+    w, clock = on_page(qtbot, prev, 1)
+    page = w.pages["madison"]
+    w.set_layout("madison", data)
+    assert not page.turned_for_score and page.shown_page() == 1
+    for at in (100, scorebug.STEP_GAP_MS + 100, 2 * scorebug.STEP_GAP_MS + 100):
+        frame(w, clock, drawn, at)
+    assert {c[0] for c in chips} == {"+5", "+3"}
+
+
+def test_a_sprint_tied_across_pages_plays_on_the_earlier_page(qtbot, drawn, monkeypatch):
+    chips = record_chips(monkeypatch)
+    prev = ladder()
+    data = scored(prev, {"Pink": 5, "Blue": 3}, status="After Sprint 3 of 4")
+    w, clock = on_page(qtbot, prev, 1)
+    w.set_layout("madison", data)
+    frame(w, clock, drawn, scorebug.STEP_GAP_MS + 100)
+    assert {c[0] for c in chips} == {"+3"} and w.pages["madison"].shown_page() == 0
+
+
+def test_a_turn_to_show_a_score_starts_the_pagers_count_over(qtbot, drawn):
+    """A lap with no new header turns the table to its team's page, and the
+    pager counts its six seconds from that turn, on the TV and the preview alike."""
+    from PySide6.QtCore import Qt
+
+    from madtracker.board.motion import ManualClock
+    from madtracker.board.window import BoardCanvas, ScoreboardWindow
+
+    prev = ladder()
+    data = scored(prev, {"Silver": 20}, kind="lap_gained", laps={"Silver": 1})
+    clock = ManualClock()
+    boards = []
+    for canvas in (ScoreboardWindow("Test Velodrome", "Test Event"), BoardCanvas()):
+        qtbot.addWidget(canvas)
+        canvas.resize(1920, 1080)
+        canvas.set_clock(clock)
+        canvas._pager.setTimerType(Qt.TimerType.PreciseTimer)
+        canvas.set_layout("madison", prev)
+        canvas._pager.start()
+        boards.append(canvas)
+    qtbot.wait(400)
+    for canvas in boards:
+        assert canvas._pager.remainingTime() < canvas.PAGE_MS - 300
+        canvas.set_layout("madison", data)
+        assert canvas.pages["madison"].shown_page() == 1
+        assert canvas._pager.remainingTime() > canvas.PAGE_MS - 100
+    clock.advance(200)
+    seen = []
+    for canvas in boards:
+        drawn.clear()
+        canvas.grab()
+        seen.append([(s, QRectF(r).getRect(), px, c) for s, r, px, c in drawn])
+    assert seen[0] == seen[1] and any(s == "+20" for s, *_ in seen[0])
+
+
+def test_queued_sprints_each_play_on_their_own_page(qtbot, drawn, monkeypatch):
+    """Two entries waiting: each plays on the page that holds most of its
+    scorers in the order the one ahead leaves, at the speed of the queue."""
+    chips = record_chips(monkeypatch)
+    prev = ladder()
+    a = scored(prev, {"Pink": 5, "Silver": 3}, status="After Sprint 3 of 4")
+    b = scored(a, {"Red": 5, "Orange": 3}, status="After Sprint 4 of 4")
+    w, clock = on_page(qtbot, prev, 0)
+    page = w.pages["madison"]
+    w.set_layout("madison", a)
+    frame(w, clock, drawn, 50)
+    w.set_layout("madison", b)
+    at = frame(w, clock, drawn, 100)
+    assert surname(NAMES[key("Pink")[0]]) in at and surname(NAMES[key("Red")[0]]) not in at
+    first = scorebug.duration(page._queue.playing(clock.now()))
+    chips.clear()
+    at = frame(w, clock, drawn, first + 100)
+    assert surname(NAMES[key("Red")[0]]) in at and [c[0] for c in chips] == ["+5"]
+    frame(w, clock, drawn, first + 6000)
+    assert not page.scoring_now() and page.shown_page() == 0
+    assert w.grab().toImage() == rest_on(qtbot, b, 0)
 
 
 def test_a_resize_mid_sequence_ends_on_the_new_sizes_end_picture(qtbot, drawn):

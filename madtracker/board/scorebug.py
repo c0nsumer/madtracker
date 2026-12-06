@@ -85,6 +85,38 @@ class Play:
     after: tuple[Key, ...]
     # No chips: every step's figures crossfade as the rows slide, from the start.
     quiet: bool = False
+    # How many keys at the head of ``before`` and of ``after`` stand above
+    # the page: a row that comes from an earlier page enters from above, and
+    # one going to an earlier page leaves over the top, so a row crossing
+    # pages moves the way its place does.
+    above_before: int = 0
+    above_after: int = 0
+
+    def slot_before(self, key: Key) -> int:
+        """``key``'s row slot on the page before the play; negative above the page."""
+        return self.before.index(key) - self.above_before
+
+    def slot_after(self, key: Key) -> int:
+        """``key``'s row slot on the page after the play; negative above the page."""
+        return self.after.index(key) - self.above_after
+
+    def at_before(self, slot: int) -> Key | None:
+        """The key in row ``slot`` before the play, or None."""
+        i = slot + self.above_before
+        return self.before[i] if 0 <= i < len(self.before) else None
+
+    def at_after(self, slot: int) -> Key | None:
+        """The key in row ``slot`` after the play, or None."""
+        i = slot + self.above_after
+        return self.after[i] if 0 <= i < len(self.after) else None
+
+    @property
+    def reorders(self) -> bool:
+        """Whether any row stands in another slot after the play."""
+        return any(
+            key in self.after and self.slot_after(key) != self.slot_before(key)
+            for key in self.before
+        )
 
 
 @dataclass(frozen=True)
@@ -124,7 +156,7 @@ def _reorder_at(play: Play) -> float:
 def duration(play: Play) -> float:
     if play.quiet:
         return REORDER_MS
-    return _reorder_at(play) + (REORDER_MS if play.before != play.after else 0)
+    return _reorder_at(play) + (REORDER_MS if play.reorders else 0)
 
 
 def _frame_at(play: Play, t: float) -> Frame:
@@ -140,9 +172,18 @@ def _frame_at(play: Play, t: float) -> Frame:
         if 0 <= local < SWAP_AT_MS + SWAP_MS:
             chips[step.key] = local
     k = ease_out(phase(t, _reorder_at(play), REORDER_MS))
-    after = {key: i for i, key in enumerate(play.after)}
-    rows = {key: i + (after.get(key, i) - i) * k for i, key in enumerate(play.before)}
+    rows = _rows_at(play, k)
     return Frame(totals, chips, rows, sides=sides)
+
+
+def _rows_at(play: Play, k: float) -> dict[Key, float]:
+    """Each row's fractional slot ``k`` of the way from its slot before to its slot after."""
+    after = {key: i - play.above_after for i, key in enumerate(play.after)}
+    rows = {}
+    for i, key in enumerate(play.before):
+        slot = i - play.above_before
+        rows[key] = slot + (after.get(key, slot) - slot) * k
+    return rows
 
 
 def _quiet_frame_at(play: Play, t: float) -> Frame:
@@ -153,8 +194,7 @@ def _quiet_frame_at(play: Play, t: float) -> Frame:
     k = ease_out(phase(t, 0, REORDER_MS))
     totals = {s.key: s.new for s in play.steps}
     sides = dict.fromkeys(totals, k)
-    after = {key: i for i, key in enumerate(play.after)}
-    rows = {key: i + (after.get(key, i) - i) * k for i, key in enumerate(play.before)}
+    rows = _rows_at(play, k)
     return Frame(totals, {}, rows, k, sides)
 
 

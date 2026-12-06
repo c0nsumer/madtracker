@@ -425,8 +425,8 @@ class BoardCanvas(QWidget):
             self.pages["elimination"].fresh = False
         if payload.header != self.top_bar.header:
             # A new race, or a new sprint, starts a long table on its first
-            # page (StandingsPage.set_data), so the page clock starts over
-            # with it. The TV and the preview get this call together; each
+            # page, or on the page its scoring plays on (StandingsPage.set_data),
+            # so the page clock starts over with it. The TV and the preview get this call together; each
             # running its own clock from when it was made, a turn on one
             # could land on the far side of a new header from the turn on
             # the other, and the two would show different pages until the
@@ -443,6 +443,10 @@ class BoardCanvas(QWidget):
             page.set_data(payload, prev)
         finally:
             page.outgoing = None
+        if getattr(page, "turned_for_score", False):
+            # A page turned to show a score is read from the turn, so the
+            # pager's count starts over rather than turning it away mid-read.
+            self._pager.start()
         self._shown[race_id] = payload
         self._on_screen = race_id
         self.top_bar.header = payload.header
