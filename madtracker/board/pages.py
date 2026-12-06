@@ -3196,6 +3196,9 @@ class StandingsPage(Page):
         if now < release:
             return
         self._turn = None
+        # No rush while a row is still coming in: an entry made meanwhile
+        # waits its turn at real time, so its chip finds its row in.
+        self._queue.steady_until(turn.last_in)
         for play in turn.plays:
             self._queue.push(play, release)
         if turn.plays:

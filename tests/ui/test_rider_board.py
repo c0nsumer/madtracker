@@ -1849,6 +1849,9 @@ def test_the_first_chip_starts_as_the_first_row_is_in_under_the_rows_still_comin
     at = intro_end() + 120
     seen = marks_at(w, clock, marks, at)
     assert page._turn is None and [c[0] for c in chips] == ["+5"]
+    # Entries made while rows are still coming in never rush the queue,
+    # so a waiting play's chip finds its row in.
+    assert page._queue._steady_until == rows_in(9)
     lay = page._rider_layout[1]
     still = 0
     for slot in range(9):

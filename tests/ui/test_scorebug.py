@@ -205,6 +205,27 @@ def test_queued_plays_run_at_double_speed_and_end_on_the_newest_totals():
     assert q.frame(end + 1) is None
 
 
+def test_the_queue_plays_at_real_time_until_its_steady_stretch_ends():
+    """Two plays waiting rush the queue only once the steady stretch is past,
+    whether the queue is asked before it, across it, or after it."""
+    p1, p2, p3 = _plays()
+    for asks in ((100, 400, 500), (500,), (250, 500)):
+        q = ScoreQueue()
+        q.steady_until(300)
+        q.push(p1, now=0)
+        q.push(p2, now=0)
+        q.push(p3, now=0)
+        for now in asks:
+            frame = q.frame(now)
+        # Real time to 300, then RUSH for the 200 ms after it.
+        assert frame.chips[A] == 300 + 200 * RUSH, asks
+    q.cancel()
+    q.push(p1, now=0)
+    q.push(p2, now=0)
+    q.push(p3, now=0)
+    assert q.frame(500).chips[A] == 500 * RUSH, "a cancel ends the steady stretch"
+
+
 def test_the_queue_is_faster_than_real_time_while_two_wait():
     p1, p2, p3 = _plays()
     q = ScoreQueue()

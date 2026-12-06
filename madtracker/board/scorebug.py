@@ -15,6 +15,7 @@ timing only, with no painting, so the rules are tested without a display.
 
 from __future__ import annotations
 
+import math
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -226,6 +227,8 @@ class ScoreQueue:
         self._waiting: deque[Play] = deque()
         # Real time the last play ended, None while one plays or none has.
         self._ended: float | None = None
+        # Real time before which the queue never rushes (``steady_until``).
+        self._steady_until = -math.inf
 
     def push(self, play: Play, now: float, wait: float = 0.0) -> None:
         """Queue ``play``; one that starts at once holds its first frame ``wait`` ms first.
@@ -243,9 +246,19 @@ class ScoreQueue:
         else:
             self._waiting.append(play)
 
+    def steady_until(self, when: float) -> None:
+        """Play at real time until ``when``, however many plays wait.
+
+        A table still coming in row by row has its chips timed against
+        its rows; a rush would bring a waiting play's chip onto a row
+        that is not in yet.
+        """
+        self._steady_until = when
+
     def cancel(self) -> None:
         self._playing = None
         self._waiting.clear()
+        self._steady_until = -math.inf
 
     def busy(self, now: float) -> bool:
         self._advance(now)
@@ -275,9 +288,15 @@ class ScoreQueue:
     def _advance(self, now: float) -> None:
         """Bring the state to real time ``now``, finishing plays on the way."""
         while self._playing is not None and self._synced < now:
-            speed = RUSH if len(self._waiting) >= 2 else 1.0
+            rush = len(self._waiting) >= 2
+            upto = now
+            if rush and self._synced < self._steady_until:
+                # Real time as far as the steady stretch runs, then on from there.
+                rush = False
+                upto = min(now, self._steady_until)
+            speed = RUSH if rush else 1.0
             left = duration(self._playing) - self._elapsed
-            if left <= (now - self._synced) * speed:
+            if left <= (upto - self._synced) * speed:
                 self._synced += left / speed
                 if self._waiting:
                     self._playing = self._waiting.popleft()
@@ -286,7 +305,7 @@ class ScoreQueue:
                     self._playing = None
                     self._ended = self._synced
             else:
-                self._elapsed += (now - self._synced) * speed
-                self._synced = now
+                self._elapsed += (upto - self._synced) * speed
+                self._synced = upto
         if self._playing is None:
             self._synced = max(self._synced, now)
