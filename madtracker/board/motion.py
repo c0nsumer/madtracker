@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Protocol
 
-from PySide6.QtCore import QElapsedTimer, QObject, QTimer
+from PySide6.QtCore import QElapsedTimer, QObject, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import QWidget
 
@@ -90,7 +90,11 @@ class Ticker(QObject):
         super().__init__(widget)
         self._widget = widget
         self._busy = busy
-        self._timer = QTimer(self, interval=FRAME_MS)
+        # Precise, not the default coarse kind: a coarse timer on Windows
+        # fires on a 15.6 ms grid, so a 16 ms frame would come at 16 ms one
+        # time and 31 ms the next, and the motion would stutter. It runs
+        # only while something moves.
+        self._timer = QTimer(self, interval=FRAME_MS, timerType=Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._tick)
 
     def poke(self) -> None:

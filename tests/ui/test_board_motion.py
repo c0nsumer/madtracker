@@ -1,6 +1,7 @@
 """The board's motion layer: a clock that is off when headless, easing, a ticker."""
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QWidget
 
 from madtracker.board import motion
@@ -51,6 +52,8 @@ def test_the_ticker_repaints_while_busy_and_stops_after(qtbot):
         return state["ticks"] <= 3
 
     ticker = motion.Ticker(widget, busy)
+    # A coarse timer on Windows fires on a 15.6 ms grid, which doubles some frames.
+    assert ticker._timer.timerType() == Qt.TimerType.PreciseTimer
     ticker.poke()
     ticker.poke()  # a second poke while running changes nothing
     qtbot.waitUntil(lambda: state["ticks"] >= 4, timeout=1000)
