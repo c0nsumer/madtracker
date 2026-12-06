@@ -35,6 +35,7 @@ entry names the version shown in About.
 - The Madison table's totals are larger with few teams (at 1080p, 190 px for one to three teams), and a long surname shrinks alone instead of making the totals and the other names smaller.
 - The Madison table stays on the riders' names instead of turning to the team's color and name every few seconds. With more than eight teams it turns its pages every 6 seconds, and a Provisional or Final table holds still.
 - After an Undo or a correction, the scoreboard's totals fade to the figures that stand while the rows slide back to their places, instead of changing all at once. No chip plays, and nothing on the board says a correction was made.
+- Each Madison row on the scoreboard carries a dark tint of the team's color from its block all the way to the total, on the start list and the table, so the total reads as the team's. A dark color such as Black or Brown has its light outline around the whole row.
 
 ## 1.1.5 (2026-Oct-30)
 

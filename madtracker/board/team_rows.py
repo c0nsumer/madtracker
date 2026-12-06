@@ -1,19 +1,21 @@
-"""A Madison team's row: its color as a solid block and a fade, its riders named side by side.
+"""A Madison team's row: its color as a solid block and a tint, its riders named side by side.
 
 The team is findable at every moment (design section 10): a solid block
 of the team's color, about a fifth of the row, opens the row and holds
-the team's name in the ink its color needs, and the fade carries the
-color on under the first rider. The row's left end is square; the
-block's right edge, the fade's start, and the color view's moving edge
-lean at the board's slant (``theme.SLANT``), the score chip's angle, on
-the start list and the standings table alike. The venue's texture lies
-faint on the fade and tone on tone on the solid color, fixed to the
-row's top left (design section 10). A rider's row is the same row with a
-narrow bar for the block where the bar means something (the leader,
-the podium, the rider just put out) and none elsewhere. Every size is
-in design units, multiplied by the page's ``u``.
+the team's name in the ink its color needs, and an even tint of the
+color carries it on to the row's right end, under the riders and the
+total. The row's left end is square; the block's right edge and the
+color view's moving edge lean at the board's slant (``theme.SLANT``),
+the score chip's angle, on the start list and the standings table
+alike. The venue's texture lies faint on the tint and tone on tone on
+the solid color, fixed to the row's top left (design section 10). A
+rider's row is the same row with a narrow bar for the block where the
+bar means something (the leader, the podium, the rider just put out)
+and none elsewhere, and the bar's color fades into the row. Every size
+is in design units, multiplied by the page's ``u``.
 """
 
+import functools
 import itertools
 import math
 import weakref
@@ -69,9 +71,9 @@ RIDER_RULE_SHARE = 0.5
 RIDER_RULE_MOST = 90
 RIDER_RULE_W = 4
 RIDER_RULE = QColor(255, 255, 255, 70)
-# The fade's opacity at the row's left edge and at FADE_MID_AT of its
-# width; by FADE_END_AT the row is bare, so the second rider sits on the
-# plain row and the color reads as the team's, not as a highlight.
+# A rider row's fade: its opacity at the row's left edge and at
+# FADE_MID_AT of its width; by FADE_END_AT the row is bare, so the bar
+# reads as a mark on the row, not as a highlight.
 FADE_EDGE = 0.42
 FADE_MID = 0.22
 FADE_MID_AT = 0.25
@@ -110,6 +112,18 @@ BIBS_ONLY_PLATE_MOST = 170
 # the first name: clear of the first name's descenders, close enough that
 # the two lines read as one rider.
 STACK_GAP = 0.30
+# A team's row carries its color past the block as an even tint to the
+# row's right end, under the riders and the figures, so the eye runs
+# from the team at the left to its total at the right on one color. The
+# tint is the strongest opacity, up to TINT_MOST, at which white type
+# keeps TINT_TEXT_CONTRAST on the tint's lightest pixel, where a texture
+# shape lies on it: WCAG's 7:1 for text, so the names and the total read
+# from the far seats as they do on the bare row. TINT_MOST keeps a dark
+# color a tint, so the row never reads as a second block. TINT_STEP is
+# how finely the opacity is sought.
+TINT_MOST = 0.40
+TINT_TEXT_CONTRAST = 7.0
+TINT_STEP = 0.005
 # The fade's textured layers a texture keeps: every team of a page in
 # both the start list's and the table's row size, with room for a resize.
 FADE_LAYERS_KEPT = 48
@@ -175,6 +189,51 @@ def _tinted(color: QColor, alpha: float) -> QColor:
     out = QColor(color)
     out.setAlphaF(alpha)
     return out
+
+
+def _over(base: QColor, color: QColor, alpha: float) -> QColor:
+    """``color`` at ``alpha`` laid over the opaque ``base``, rounded as the screen shows it."""
+    return QColor(
+        *(
+            round(255 * (b * (1 - alpha) + c * alpha))
+            for b, c in zip(base.getRgbF()[:3], color.getRgbF()[:3], strict=True)
+        )
+    )
+
+
+def tint_of(color: QColor) -> QColor:
+    """A team's tint as it lies on the bare row, texture aside."""
+    return _over(t.ROW, color, tint_alpha(color))
+
+
+def tint_lightest(color: QColor, alpha: float) -> QColor:
+    """The lightest pixel of a team's row tinted at ``alpha``: the tint, or a texture shape on it.
+
+    A shape lies on the tint in the row's color at the texture's share of
+    the tint's alpha, so it is lighter where the color is lighter than
+    the row and darker where it is darker. The pixel is taken a level
+    lighter in each channel, as the screen's 8-bit blending can show it.
+    """
+    tint = _over(t.ROW, color, alpha)
+    shape = _over(tint, color, alpha * tx.FADE_SHARE)
+    light = max(tint, shape, key=t.luminance)
+    return QColor(*(min(255, v + 1) for v in light.getRgb()[:3]))
+
+
+@functools.cache
+def _tint_alpha(rgb: int) -> float:
+    color = QColor.fromRgb(rgb)
+    steps = round(TINT_MOST / TINT_STEP)
+    for k in range(steps, 0, -1):
+        alpha = k * TINT_STEP
+        if t.contrast(t.TEXT, tint_lightest(color, alpha)) >= TINT_TEXT_CONTRAST:
+            return alpha
+    return 0.0
+
+
+def tint_alpha(color: QColor) -> float:
+    """The opacity of ``color``'s tint on a team's row (TINT_MOST, TINT_TEXT_CONTRAST)."""
+    return _tint_alpha(color.rgb())
 
 
 def run(row: QRectF, slant: float) -> float:
@@ -370,14 +429,13 @@ def _fade(
     u: float,
     slant: float,
     share: float = 1.0,
-    swatch: float | None = None,
 ) -> QLinearGradient:
-    """The fade from the swatch's edge, its alphas scaled by ``share``.
+    """A rider row's fade from its bar's edge, its alphas scaled by ``share``.
 
-    It starts at the swatch's edge and is gone FADE_END_AT of the row's
+    It starts at the bar's edge and is gone FADE_END_AT of the row's
     width from its left end, measured across its middle.
     """
-    start = swatch_edge(row, u, slant, swatch)
+    start = swatch_edge(row, u, slant)
     length = max(1.0, row.width() * FADE_END_AT - (start - row.left()))
     mid = (row.width() * FADE_MID_AT - (start - row.left())) / length
     fade = _across(row, start, length, slant)
@@ -385,6 +443,24 @@ def _fade(
     fade.setColorAt(min(max(mid, 0.0), 1.0), _tinted(color, FADE_MID * share))
     fade.setColorAt(1, _tinted(color, 0.0))
     return fade
+
+
+def _wash(
+    row: QRectF,
+    color: QColor,
+    u: float,
+    slant: float,
+    share: float = 1.0,
+    swatch: float | None = None,
+) -> QBrush:
+    """The color past the swatch, its alpha scaled by ``share``.
+
+    A team's row (``swatch`` given) takes the even tint to its right end;
+    a rider row takes the fade.
+    """
+    if swatch is None:
+        return QBrush(_fade(row, color, u, slant, share))
+    return QBrush(_tinted(color, tint_alpha(color) * share))
 
 
 def _build_fade_layer(
@@ -397,13 +473,15 @@ def _build_fade_layer(
     slant: float,
     swatch: float | None = None,
 ) -> QImage:
-    """The texture in ``color`` over a ``w`` by ``h`` row's fade, at FADE_SHARE of its alpha.
+    """The texture in ``color`` over a ``w`` by ``h`` row's fade or tint, at FADE_SHARE of its alpha.
 
     The layer's top left is the row's, and it reaches as far right as the
-    fade does at the row's top.
+    fade does at the row's top, or across the row under a tint.
     """
     row = QRectF(0, 0, w, h)
     reach = QRectF(0, 0, min(w, w * FADE_END_AT + run(row, slant) / 2), h)
+    if swatch is not None:
+        reach = row
     image = QImage(
         max(1, math.ceil(reach.width() * dpr)),
         max(1, math.ceil(h * dpr)),
@@ -414,7 +492,7 @@ def _build_fade_layer(
     p = QPainter(image)
     p.fillRect(reach, texture.brush(u, dpr, color, QPointF(0, 0)))
     p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-    p.fillRect(reach, QBrush(_fade(row, color, u, slant, tx.FADE_SHARE, swatch)))
+    p.fillRect(reach, _wash(row, color, u, slant, tx.FADE_SHARE, swatch))
     p.end()
     return image
 
@@ -451,24 +529,27 @@ def paint_band(
     dpr: float = 1.0,
     swatch: float | None = None,
 ) -> None:
-    """A team's row: the band, the solid swatch, and the fade under the first rider.
+    """A row: the band, the solid swatch, and the color past it.
 
     ``swatch`` is the solid color's width at its foot: a team's block
-    (``block_foot``), or a rider row's bar of SWATCH_W units when None.
-    ``sweep`` fills the color solid from the swatch toward ``zone_right``
-    (the row's right end when None), 0 none and 1 all of it; while it is
-    partway the fill leads with a soft light edge. The row's left end is
-    square; ``slant`` leans the swatch's right edge, the fade's start,
-    the fill's end, and its light edge at one angle, and the fill's end
-    leans no further right than ``zone_right``. A color under
-    KEYLINE_CONTRAST against the board takes a light keyline around its
-    solid color, so a Black or Brown team still reads as a block.
+    (``block_foot``), whose color carries on as an even tint to the row's
+    right end (``tint_alpha``), or a rider row's bar of SWATCH_W units
+    when None, whose color fades into the row. ``sweep`` fills the color
+    solid from the swatch toward ``zone_right`` (the row's right end
+    when None), 0 none and 1 all of it; while it is partway the fill
+    leads with a soft light edge. The row's left end is square; ``slant``
+    leans the swatch's right edge, the fade's start, the fill's end, and
+    its light edge at one angle, and the fill's end leans no further
+    right than ``zone_right``. A color under KEYLINE_CONTRAST against the
+    board takes a light keyline, so a Black or Brown team still reads as
+    a block: around a rider bar's solid color, and around a team's whole
+    row and along its block's edge, since the tint carries the team to
+    the row's end.
 
-    ``texture`` lies on the fade in the row's color, at a share of the
-    fade's strength, and on the solid color one tone darker; it is
+    ``texture`` lies on the fade or the tint in the row's color, at a
+    share of its strength, and on the solid color one tone darker; it is
     fixed to the row's top left, so a sweep reveals it and never moves
     it. ``dpr`` is the display's pixel ratio, so it draws pixel for pixel.
-    Neither the fade nor the fill reaches the figures, so neither does it.
     """
     shape = band_shape(row, u)
     sweep = min(1.0, max(0.0, sweep))
@@ -479,16 +560,10 @@ def paint_band(
     if color:
         c = QColor(color)
         start = swatch_edge(row, u, slant, swatch)
-        p.save()
-        if zone_right is not None:
-            # The fade and its texture stop at the zone, so the figures
-            # beyond it stand on the bare row however far left they reach.
-            p.setClipRect(QRectF(row.left(), row.top(), zone_right - row.left(), row.height()))
-        p.setBrush(QBrush(_fade(row, c, u, slant, swatch=swatch)))
+        p.setBrush(_wash(row, c, u, slant, swatch=swatch))
         p.drawPath(shape)
         if texture is not None:
             p.drawImage(row.topLeft(), _fade_layer(texture, row, c, u, dpr, slant, swatch))
-        p.restore()
 
         # As ``fill_shape`` draws it, from the outline already made.
         lead = _lead(row, u, sweep, zone_right, slant, swatch)
@@ -509,10 +584,17 @@ def paint_band(
             near = max(start, lead - edge)
             p.drawPath(_part(row, u, between(row, near, lead, slant)))
         if t.contrast(c, t.BG) < KEYLINE_CONTRAST:
-            # Inside the color, so the line never reaches the next row.
+            # Inside the row, so the line never reaches the next row.
             w = KEYLINE_W * u
             inner = row.adjusted(w / 2, w / 2, 0, -w / 2)
             line = _part(row, u, upto(inner, lead - w / 2, slant))
+            if swatch is not None:
+                # The row's outline and the block's slanted edge, each
+                # drawn once, so no stretch of the line is doubled brighter.
+                foot, head = line.elementAt(3), line.elementAt(2)
+                line = band_shape(row.adjusted(w / 2, w / 2, -w / 2, -w / 2), u)
+                line.moveTo(foot.x, foot.y)
+                line.lineTo(head.x, head.y)
             p.setBrush(Qt.BrushStyle.NoBrush)
             pen = QPen(KEYLINE, w)
             pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
@@ -674,7 +756,7 @@ def paint_stacked(
         block = fmf.capHeight() + gap + fml.capHeight()
         first_base = rect.center().y() - block / 2 + fmf.capHeight()
         last_base = first_base + gap + fml.capHeight()
-        # Full ink: a dimmer white falls under 3:1 on a pale team's fade,
+        # Full ink: a dimmer white falls under 3:1 on a pale team's tint,
         # so the surname's size and weight alone set it apart.
         line = QRectF(rect.x(), first_base - fmf.ascent(), rect.width(), fmf.height())
         t.text(p, line, t.elide(first, rect.width(), ff), ff, t.TEXT, LEFT)

@@ -520,7 +520,7 @@ def _block(color: str, swatch: float = 160.0) -> QImage:
 @pytest.mark.parametrize("color, keyline", [("Black", True), ("Brown", True), ("Red", False)])
 def test_a_dark_teams_block_takes_a_light_keyline(qapp, color, keyline):
     """Under 3:1 against the board, a block is outlined light, so Black and
-    Brown read as blocks; the line stays inside the block's own color."""
+    Brown read as blocks; the line stays inside the row."""
     from madtracker.board import team_rows
     from madtracker.board import theme as t
 
@@ -531,12 +531,32 @@ def test_a_dark_teams_block_takes_a_light_keyline(qapp, color, keyline):
     top = [img.pixelColor(x, y).lightness() for x in range(int(ROW.left()) + 4, int(edge))]
     lit = max(top) > max(fill.lightness(), t.ROW.lightness()) + 40
     assert lit is keyline
-    # Nothing light past the block, along the row's top edge.
+    # Past the block, the row's top edge is lit only by a keyline.
     run = t.SLANT * ROW.height()
     past = range(int(edge + run / 2) + 4, int(ROW.right()) - 20)
-    assert max(img.pixelColor(x, y).lightness() for x in past) < 80
+    assert (max(img.pixelColor(x, y).lightness() for x in past) > 120) is keyline
+    # Nothing light outside the row.
+    assert img.pixelColor(int(ROW.center().x()), int(ROW.top()) - 2) == QColor(t.BG)
     assert team_rows.KEYLINE_CONTRAST == 3.0
     assert (t.contrast(fill, t.BG) < team_rows.KEYLINE_CONTRAST) is keyline
+
+
+def test_a_dark_teams_keyline_surrounds_its_whole_row(qapp):
+    """The tint carries a team to its row's right end, so Black's keyline
+    runs around the whole row, not around the block alone."""
+    from madtracker.board import team_rows
+    from madtracker.board import theme as t
+
+    img = _block("Black")
+    lit = t.ROW.lightness() + 60
+    edge = team_rows.swatch_edge(ROW, 1.0, t.SLANT, 160.0)
+    mid_x, mid_y = int((edge + ROW.right()) / 2), int(ROW.center().y())
+    assert img.pixelColor(mid_x, int(ROW.top()) + 1).lightness() > lit
+    assert img.pixelColor(mid_x, int(ROW.bottom()) - 2).lightness() > lit
+    assert img.pixelColor(int(ROW.right()) - 2, mid_y).lightness() > lit
+    assert img.pixelColor(int(ROW.left()) + 1, mid_y).lightness() > lit
+    # Inside the line, the row's tint.
+    assert img.pixelColor(mid_x, mid_y).lightness() < lit
 
 
 def test_a_block_is_a_sixth_of_its_row_across_the_middle(qapp):
@@ -550,6 +570,50 @@ def test_a_block_is_a_sixth_of_its_row_across_the_middle(qapp):
     y = int(ROW.center().y())
     assert _close(img.pixelColor(int(ROW.left() + middle - 4), y), QColor(RED))
     assert not _close(img.pixelColor(int(ROW.left() + middle + 6), y), QColor(RED), 20)
+
+
+def test_a_teams_color_carries_on_as_an_even_tint_to_its_rows_right_end(qapp):
+    """Past the block the row is one tint of the team's color, out to the
+    row's rounded end; a rider row's bar still fades and is gone by 60%."""
+    from madtracker.board import team_rows
+    from madtracker.board import theme as t
+
+    img = _block("Red")
+    y = int(ROW.center().y())
+    tint = team_rows.tint_of(QColor(RED))
+    edge = team_rows.swatch_edge(ROW, 1.0, t.SLANT, 160.0) + t.SLANT * ROW.height()
+    for x in range(int(edge) + 2, int(ROW.right()) - team_rows.ROW_RADIUS, 37):
+        assert _close(img.pixelColor(x, y), tint, 2), x
+    assert not _close(tint, t.ROW, 20)
+
+
+@pytest.mark.parametrize("color", list(formats.TEAM_COLORS))
+def test_white_type_keeps_seven_to_one_on_every_teams_textured_tint(qapp, color):
+    """The tint is as strong as it may be while white keeps WCAG's 7:1 on
+    its lightest pixel, where a texture shape lies on it."""
+    from madtracker.board import team_rows, texture
+    from madtracker.board import theme as t
+
+    tex = texture.make_texture("slant", None)
+    img = QImage(840, 140, QImage.Format.Format_RGB32)
+    img.fill(t.BG)
+    p = QPainter(img)
+    hexv = formats.TEAM_COLORS[color]
+    team_rows.paint_band(p, ROW, hexv, 1.0, slant=t.SLANT, texture=tex, swatch=160.0)
+    p.end()
+    edge = team_rows.swatch_edge(ROW, 1.0, t.SLANT, 160.0) + t.SLANT * ROW.height()
+    keyline = team_rows.KEYLINE_W + 2
+    worst = min(
+        t.contrast(t.TEXT, img.pixelColor(x, y))
+        for x in range(int(edge) + 2, int(ROW.right()) - team_rows.ROW_RADIUS)
+        for y in range(int(ROW.top()) + keyline, int(ROW.bottom()) - keyline)
+    )
+    assert worst >= team_rows.TINT_TEXT_CONTRAST == 7.0
+    alpha = team_rows.tint_alpha(QColor(hexv))
+    assert 0 < alpha <= team_rows.TINT_MOST
+    # As strong as it may be: a step more would pass under 7:1, or the cap.
+    more = team_rows.tint_lightest(QColor(hexv), alpha + team_rows.TINT_STEP)
+    assert alpha == team_rows.TINT_MOST or t.contrast(t.TEXT, more) < 7.0
 
 
 def _corners(path, row: QRectF) -> tuple[list[float], list[float]]:
@@ -733,8 +797,9 @@ def test_a_venue_shape_replaces_the_builtin_stroke(qtbot):
 
 @pytest.mark.usefixtures("rotating")
 @pytest.mark.parametrize("view", ["names", "color"])
-def test_no_texture_behind_the_figures(qtbot, view):
-    """The place, laps, penalty, and total read on the bare row."""
+def test_the_texture_runs_under_the_figures_with_the_tint(qtbot, view):
+    """The place reads on the bare board; the laps, penalty, and total
+    stand on the team's textured tint, as the riders do."""
     from PySide6.QtCore import QPoint
 
     data = standings(5)
@@ -749,9 +814,73 @@ def test_no_texture_behind_the_figures(qtbot, view):
     at = page.mapTo(w, QPoint(0, 0))
     rows = QRectF(0, at.y() + lay.rows_top, w.width(), 5 * (lay.rh + lay.gap))
     assert max(_diff(on, off, 0, at.x() + lay.row_x, rows)) == 0
-    assert max(_diff(on, off, at.x() + lay.zone_r + 1, w.width(), rows)) == 0
-    # The texture is there to be missed.
+    assert max(_diff(on, off, at.x() + lay.zone_r + 1, w.width(), rows)) > 0
     assert max(_diff(on, off, at.x() + lay.row_x, at.x() + lay.zone_r, rows)) > 0
+
+
+def _tint_beside_total(w, page: str, row: QRectF) -> QColor:
+    """The pixel just left of the total's column, near the top of ``row`` (page coordinates)."""
+    from PySide6.QtCore import QPoint
+
+    at = w.pages[page].mapTo(w, QPoint(0, 0))
+    lay = w.pages["madison"]._layout[1]
+    img = w.grab().toImage()
+    return img.pixelColor(
+        int(at.x() + lay.total_r - lay.total_col) - 3, int(at.y() + row.top()) + 8
+    )
+
+
+@pytest.mark.parametrize("color", ["Red", "Blue", "Yellow", "White"])
+def test_the_total_stands_on_the_teams_tint(qtbot, monkeypatch, color):
+    """The team's color runs under its total, so the eye goes from the
+    block to the score on one color."""
+    from madtracker.board import team_rows
+    from madtracker.board import theme as t
+
+    bands = record_bands(monkeypatch)
+    data = standings(8)
+    k = next(i for i, r in enumerate(data.rows) if r.entry.team == color)
+    w = render(qtbot, "madison", data)
+    w.pages["madison"].texture = None
+    bands.clear()
+    w.grab()
+    tint = team_rows.tint_of(QColor(formats.TEAM_COLORS[color]))
+    beside = _tint_beside_total(w, "madison", bands[k][0])
+    assert _close(beside, tint, 2)
+    assert not _close(beside, t.ROW, 10)
+
+
+def test_a_start_list_row_carries_the_tint_its_table_row_does(qtbot, monkeypatch):
+    """The row keeps its look when the start list turns into the table."""
+    from PySide6.QtCore import QPoint
+
+    from madtracker.board import team_rows
+
+    bands = record_bands(monkeypatch)
+    data = standings(5)
+    table = render(qtbot, "madison", data)
+    table.pages["madison"].texture = None
+    bands.clear()
+    table.grab()
+    rows = [r for r, *_ in bands]
+    roster = [r.entry for r in data.rows]
+    start = render(qtbot, "pre_race", P.PreRace(header=HEADER, roster=roster))
+    start.pages["pre_race"].texture = None
+    bands.clear()
+    start.grab()
+    starts = [r for r, *_ in bands]
+    at = start.pages["pre_race"].mapTo(start, QPoint(0, 0))
+    lay = table.pages["madison"]._layout[1]
+    shown = start.grab().toImage()
+    for k, e in enumerate(roster):
+        tint = team_rows.tint_of(QColor(e.color))
+        a = _tint_beside_total(table, "madison", rows[k])
+        # The start list has no total: the same spot, as far in from the row's right end.
+        inset = rows[k].right() - (lay.total_r - lay.total_col) + 3
+        b = shown.pixelColor(
+            int(at.x() + starts[k].right() - inset), int(at.y() + starts[k].top()) + 8
+        )
+        assert _close(a, tint, 2) and _close(b, tint, 2), e.team
 
 
 @pytest.mark.usefixtures("rotating")
