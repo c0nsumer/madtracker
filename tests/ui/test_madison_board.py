@@ -2319,6 +2319,20 @@ def test_a_redraw_mid_turn_leaves_it_turning(qtbot, drawn, monkeypatch):
     assert [s for s, *_ in chips] == ["+5"]
 
 
+def test_a_status_change_mid_turn_leaves_it_turning(qtbot, drawn, monkeypatch):
+    """A one-sprint race marked final as its start list turns into the table."""
+    chips = record_chips(monkeypatch)
+    w, clock, _prev, data = turning(qtbot)
+    data.header = replace(data.header, status="Provisional")
+    w.set_layout("madison", data)
+    frame(w, clock, drawn, 300)
+    w.set_layout("madison", replace(data, header=replace(data.header, status="Final"), scored=None))
+    frame(w, clock, drawn, 400)
+    assert w.pages["madison"].scoring_now() and not chips
+    frame(w, clock, drawn, turn_ms() + 50)
+    assert [s for s, *_ in chips] == ["+5"]
+
+
 def test_a_second_score_mid_turn_plays_after_the_first(qtbot, drawn, monkeypatch):
     chips = record_chips(monkeypatch)
     w, clock, _prev, data = turning(qtbot)
@@ -2575,6 +2589,125 @@ def test_a_redraw_mid_sequence_leaves_it_playing(qtbot, drawn):
     at = frame(w, clock, drawn, 600)
     assert "+5" in at and w.pages["madison"].scoring_now()
     assert "+3" in frame(w, clock, drawn, scorebug.STEP_GAP_MS + 100)
+
+
+def status_only(data: P.Standings, status: str) -> P.Standings:
+    """``data`` with only the race's status changed, as Mark Final, Reopen, or End Race sends it."""
+    out = quiet(copy.deepcopy(data))
+    out.header = replace(out.header, status=status)
+    return out
+
+
+@pytest.mark.parametrize("statuses", [["Final"], ["Final", "Provisional"]], ids=["final", "reopen"])
+def test_a_status_change_mid_sequence_leaves_it_playing(qtbot, drawn, monkeypatch, statuses):
+    """Mark Final, and Reopen, as the final sprint plays: the top bar takes
+    each status at once, every chip still plays, and the table rests as a
+    fresh board fed the last payload."""
+    chips = record_chips(monkeypatch)
+    prev = standings(5)
+    data = scored(prev, {"Red": 5, "Orange": 3, "Yellow": 2}, status="Provisional")
+    w, clock = playing(qtbot, prev)
+    page = w.pages["madison"]
+    w.set_layout("madison", data)
+    frame(w, clock, drawn, 300)
+    for i, status in enumerate(statuses):
+        last = status_only(data, status)
+        w.set_layout("madison", last)
+        at = frame(w, clock, drawn, 400 + 100 * i)
+        assert w.top_bar.header.status == status and status.upper() in at
+        assert page.scoring_now()
+    frame(w, clock, drawn, 2 * scorebug.STEP_GAP_MS + 100)
+    assert [s for s, *_ in dict.fromkeys(chips)] == ["+5", "+3", "+2"]
+    frame(w, clock, drawn, 2 * scorebug.STEP_GAP_MS + SETTLED)
+    assert not page.scoring_now()
+    assert at_rest_as(qtbot, w, last)
+
+
+def test_an_undo_after_a_reopen_mid_sequence_shows_the_table_before_the_sprint(
+    qtbot, drawn, monkeypatch
+):
+    chips = record_chips(monkeypatch)
+    prev = standings(5)
+    data = scored(prev, {"Red": 5, "Orange": 3}, status="Provisional")
+    w, clock = playing(qtbot, prev)
+    page = w.pages["madison"]
+    w.set_layout("madison", data)
+    frame(w, clock, drawn, 200)
+    w.set_layout("madison", status_only(data, "Final"))
+    w.set_layout("madison", status_only(data, "Provisional"))
+    frame(w, clock, drawn, 300)
+    assert page.scoring_now()
+    w.set_layout("madison", copy.deepcopy(prev))
+    chips.clear()
+    frame(w, clock, drawn, 400)
+    assert not page.scoring_now() and not chips
+    assert at_rest_as(qtbot, w, prev)
+
+
+def test_a_status_change_with_a_correction_mid_sequence_shows_at_once(qtbot, drawn, monkeypatch):
+    chips = record_chips(monkeypatch)
+    prev = standings(5)
+    data = scored(prev, {"Red": 5, "Orange": 3}, status="Provisional")
+    w, clock = playing(qtbot, prev)
+    page = w.pages["madison"]
+    w.set_layout("madison", data)
+    frame(w, clock, drawn, 200)
+    final = status_only(data, "Final")
+    final.rows[-1].total += 1
+    w.set_layout("madison", final)
+    assert not page.scoring_now()
+    chips.clear()
+    frame(w, clock, drawn, scorebug.STEP_GAP_MS + 100)
+    assert not chips
+    assert at_rest_as(qtbot, w, final)
+
+
+def test_a_status_change_mid_move_leaves_it_moving(qtbot, drawn, monkeypatch):
+    """An Undo moving quietly as the race is marked final moves on to its end."""
+    looks = record_looks(monkeypatch)
+    prev = standings(5, status="Provisional")
+    w, clock = playing(qtbot, prev)
+    page = w.pages["madison"]
+    lowered = quiet(copy.deepcopy(prev))
+    lowered.rows[0].total = 20
+    w.set_layout("madison", lowered)
+    frame(w, clock, drawn, scorebug.REORDER_MS / 4)
+    final = status_only(lowered, "Final")
+    w.set_layout("madison", final)
+    looks.clear()
+    frame(w, clock, drawn, scorebug.REORDER_MS / 2)
+    seen = fades(looks)
+    assert page.scoring_now() and 0 < seen["28"] < 1 and 0 < seen["20"] < 1
+    frame(w, clock, drawn, 2 * scorebug.REORDER_MS)
+    assert not page.scoring_now()
+    assert at_rest_as(qtbot, w, final)
+
+
+def test_a_status_change_that_decides_the_race_mid_sequence_holds_the_places_until_it_ends(
+    qtbot, drawn, monkeypatch
+):
+    """End Race as a sprint plays: the stamp shows at once, while the places
+    stay numbers and the rows hold still until the play ends; the table then
+    rests as a fresh board fed the decided payload."""
+    chips = record_chips(monkeypatch)
+    prev = standings(5)
+    data = scored(prev, {"Red": 5, "Orange": 3, "Yellow": 2}, status="After Sprint 3 of 4")
+    w, clock = playing(qtbot, prev)
+    page = w.pages["madison"]
+    w.set_layout("madison", data)
+    before = frame(w, clock, drawn, 300)
+    ended = status_only(data, "Provisional")
+    w.set_layout("madison", ended)
+    at = frame(w, clock, drawn, 400)
+    assert "PROVISIONAL" in at and page.scoring_now()
+    assert "1" in at and "1st" not in at
+    for name in RIDERS:
+        assert at[name][0].x() == before[name][0].x()
+    frame(w, clock, drawn, 2 * scorebug.STEP_GAP_MS + 100)
+    assert "+2" in {s for s, *_ in chips}
+    frame(w, clock, drawn, 2 * scorebug.STEP_GAP_MS + SETTLED)
+    assert not page.scoring_now()
+    assert at_rest_as(qtbot, w, ended)
 
 
 def test_a_race_switch_mid_sequence_plays_nothing(qtbot, drawn):

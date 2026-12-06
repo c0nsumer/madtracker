@@ -4155,6 +4155,65 @@ def test_a_points_race_sprint_plays_on_the_board_and_undo_stops_it(make_app, tmp
     assert not page.scoring_now() and not chips
 
 
+def test_mark_final_as_the_final_sprint_plays_leaves_every_chip_playing(
+    make_app, tmp_path, monkeypatch
+):
+    """Mark Final a second after the Points Race's final sprint is recorded:
+    the stamp turns at once and every rider's points still play on the TV."""
+    from madtracker.board import pages
+    from madtracker.board.motion import ManualClock
+
+    chips: list[str] = []
+    chip = pages.score_chip
+    monkeypatch.setattr(
+        pages,
+        "score_chip",
+        lambda p, rect, s, *a, **k: chips.append(s) or chip(p, rect, s, *a, **k),
+    )
+    c = make_app(demo=True, data_dir=tmp_path / "data")
+    c.set_board_live(True)
+    c.select_race(c.races[2].race_id)
+    assert c.live.format_key == "points"
+    clock = ManualClock()
+    c.board.set_clock(clock)
+    sent = []
+    draw = c._set_board
+    c._set_board = lambda layout, payload: (sent.append(payload), draw(layout, payload))
+    ids = list(c.live.roster.ids)
+    while c.live.state != "provisional":
+        # Each sprint plays out before the next is recorded.
+        clock.advance(60_000)
+        c.board.grab()
+        if c.live.task().kind == "final_sprint":
+            # The final sprint places the whole field, and its last click records it.
+            for eid in ids:
+                assert c.click(eid), c.main.surface.problem.text()
+        else:
+            for eid in ids[:4]:
+                assert c.click(eid), c.main.surface.problem.text()
+            assert c.record_sprint(), c.main.surface.problem.text()
+    new = sent[-1]
+    old = {tuple(r.entry.bibs): r.total for r in sent[-2].rows}
+    want = []
+    for k in new.scored.keys:
+        gain = next(r.total for r in new.rows if tuple(r.entry.bibs) == tuple(k)) - old[tuple(k)]
+        if gain:
+            want.append(f"+{gain}")
+    assert len(want) > 1
+    page = c.board.pages["sprint_points"]
+    clock.advance(1000)
+    c.board.grab()
+    chips.clear()
+    assert c.mark_final()
+    assert c.board.top_bar.header.status == "Final"
+    for _ in range(200):
+        if not page.scoring_now():
+            break
+        c.board.grab()
+        clock.advance(50)
+    assert not page.scoring_now() and set(want) <= set(chips)
+
+
 def test_the_app_gives_every_canvas_the_chosen_pattern(make_app, tmp_path):
     from madtracker.control import venue
 

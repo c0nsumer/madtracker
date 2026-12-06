@@ -2460,6 +2460,11 @@ class StandingsPage(Page):
         self._held: float | None = None
         # The turn from the start list while it plays or holds, else None.
         self._turn: Turn | None = None
+        # The table whose look holds while a change of the race's status
+        # alone waits for what plays to end, else None: a race decided or
+        # reopened words its places another way, and the place column
+        # turning to ordinals mid-play would move every row under a chip.
+        self._look: Standings | None = None
 
     def now(self) -> float:
         return self.clock.now() if self.clock is not None else 0.0
@@ -2487,6 +2492,7 @@ class StandingsPage(Page):
             isinstance(prev, (Standings, PreRace)) and prev.header.race_id == data.header.race_id
         )
         if data.scored is not None and same_race:
+            self._look = None
             if isinstance(prev, PreRace):
                 self._turn_from_start_list(data, prev, now)
             elif not self.rotates():
@@ -2516,10 +2522,14 @@ class StandingsPage(Page):
                     self._queue.push(play, now)
                 self._ticker.poke()
             return
-        # A redraw (the scorer staging the next sprint's places) leaves a
-        # running sequence alone; any other quiet change stops it, so the
-        # board never announces points that no longer stand.
+        # A redraw (the scorer staging the next sprint's places, or Mark
+        # Final, Reopen, or End Race changing the race's status alone)
+        # leaves a running sequence alone, so the stands see the finish's
+        # points arrive; any other quiet change stops it, so the board
+        # never announces points that no longer stand.
         if self._redraw(data, prev):
+            if self._held is not None and self._look is None:
+                self._look = prev
             return
         # Mid-turn the stands have seen no table yet, so there is none to move from.
         turning = self._turn is not None
@@ -2543,6 +2553,7 @@ class StandingsPage(Page):
         self._scenes.clear()
         self._held = None
         self._turn = None
+        self._look = None
 
     def _rebase(self, now: float, since: float, rows: int, pages: int) -> None:
         """Keep the rotation's view, its point in that view, and its page across new paging.
@@ -2603,6 +2614,7 @@ class StandingsPage(Page):
             # Nothing to play: the rotation goes on from the zero table.
             self._rotation_from = turn.release - rotation.resumed(self._held, self.per_page())
             self._held = None
+            self._look = None
 
     def _quiet_now(self, now: float) -> bool:
         """Whether a quiet play is moving."""
@@ -2633,18 +2645,33 @@ class StandingsPage(Page):
         ended = self._queue.ended_at(now)
         resume = rotation.resumed(self._held, self.per_page())
         self._held = None
+        self._look = None
         self._scenes.clear()
         self._rotation_from = (ended if ended is not None else now) - resume
 
     @staticmethod
     def _redraw(data: Standings, prev) -> bool:
-        """Whether ``data`` draws the same table ``prev`` did."""
+        """Whether ``data`` draws the same table ``prev`` did, the race's status aside.
+
+        The same rows in the same order, with the same places, figures,
+        and statuses, and the same entrants off the track. The status is
+        the top bar's stamp; on the Madison's table it also words the
+        places, which ``_look`` holds while a play runs.
+        """
 
         def table(d: Standings) -> tuple:
-            rows = [(row_key(r), r.total, r.laps, r.penalty, r.status) for r in d.rows]
-            return d.header, rows
+            rows = [
+                (row_key(r), r.rank, r.total, r.laps, r.penalty, sprint_points(r), r.status)
+                for r in d.rows
+            ]
+            off = [row_key(r) for r in d.off_track]
+            return replace(d.header, status=""), rows, off
 
         return isinstance(prev, Standings) and table(prev) == table(data)
+
+    def _table(self) -> Standings:
+        """The payload the table is drawn from: the held look while a play runs, else the newest."""
+        return self._look if self._look is not None else self.data
 
     def _play_for(
         self, data: Standings, prev: Standings | PreRace, page: int | None = None
@@ -2889,10 +2916,10 @@ class StandingsPage(Page):
             self._wake.start(math.ceil(rotation.until_change(since, rows)) + 1)
 
     def paint(self, p: QPainter, area: QRectF) -> None:
-        d: Standings = self.data
         u = self.u
         now = self.now()
         self._settle(now)
+        d = self._table()
         turn = self._turn if self.clock is not None else None
         play = self._queue.playing(now) if self.clock is not None else None
         scene = self._scenes.get(id(play)) if play is not None else None
@@ -3458,7 +3485,7 @@ class StandingsPage(Page):
         """
         if not turn.plays:
             # The rider table words its places as numbers, decided or not.
-            decided = self.teams() and self.ordinals(self.data)
+            decided = self.teams() and self.ordinals(self._table())
             return [
                 TurnRow(
                     r,

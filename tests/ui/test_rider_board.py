@@ -946,6 +946,35 @@ def test_a_points_race_lap_and_penalty_slam_and_corrections_stay_quiet(qtbot, dr
     assert "−2" in at and "56" in at and "53" not in at
 
 
+@pytest.mark.parametrize("statuses", [["Final"], ["Final", "Provisional"]], ids=["final", "reopen"])
+def test_a_status_change_mid_sequence_leaves_the_rider_play_running(
+    qtbot, drawn, monkeypatch, statuses
+):
+    """Mark Final, and Reopen, as a Points Race's final sprint plays: the
+    top bar takes each status at once, every chip still plays, and the
+    table rests as a fresh board fed the last payload."""
+    chips = record_score_chips(monkeypatch)
+    prev = table(9)
+    data = scored(prev, {2: 5, 4: 3, 6: 2, 8: 1}, status="Provisional")
+    w, clock = playing(qtbot, prev)
+    page = w.pages["sprint_points"]
+    w.set_layout("sprint_points", data)
+    frame(w, clock, drawn, 300)
+    for i, status in enumerate(statuses):
+        last = replace(copy.deepcopy(data), scored=None)
+        last.header = replace(last.header, status=status)
+        w.set_layout("sprint_points", last)
+        at = frame(w, clock, drawn, 400 + 100 * i)
+        assert w.top_bar.header.status == status and status.upper() in at
+        assert page.scoring_now()
+    frame(w, clock, drawn, 3 * scorebug.STEP_GAP_MS + 100)
+    assert list(dict.fromkeys(c[0] for c in chips)) == ["+5", "+3", "+2", "+1"]
+    frame(w, clock, drawn, 3 * scorebug.STEP_GAP_MS + SETTLED)
+    assert not page.scoring_now()
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(last))
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+
 def under(marks, heading: str, y: float) -> dict[str, float]:
     """The figures right-aligned under ``heading`` on the row through ``y``, each at its faintest."""
     right = next(r.right() for s, r, _op in marks if s == heading)
