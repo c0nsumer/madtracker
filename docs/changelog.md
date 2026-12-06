@@ -1,7 +1,6 @@
 # Changelog
 
-What changed in each build, in the scorer's words. Newest first. Each
-entry names the version shown in About.
+What changed in each release build. Newest first, AI generated.
 
 ## Unreleased
 

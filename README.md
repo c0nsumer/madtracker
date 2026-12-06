@@ -55,7 +55,7 @@ The scoreboard on the second display at 1920 by 1080, after the second sprint of
 
 ## What it scores
 
-MadTracker currently supports all mass-start track cycling formats in the USA Cycling Rulebook:
+MadTracker currently supports live scoring with scoreboard display for all mass-start track cycling formats in the USA Cycling Rulebook:
 
 - Scratch Race
 - Handicap
@@ -82,7 +82,9 @@ MadTracker also calculates standings over several races and nights:
 - Omnium by Place
 - Four-Race Omnium
 
-## Race types it doesn't score
+These do not have a scoreboard view; they are only shown in the scorer interface and exported results PDFs.
+
+## Unsupported race types
 
 MadTracker (currently) does not support scoring:
 
@@ -91,7 +93,7 @@ MadTracker (currently) does not support scoring:
 
 ## Installing
 
-Download it from the [GitHub Releases page](https://github.com/c0nsumer/madtracker/releases) and install it: a setup `.exe` or a portable zip on Windows 10 or 11, a `.dmg` on a Mac with Apple silicon running macOS 14 or newer, or a tarball on 64-bit Linux.
+Download MadTracker from the [GitHub Releases page](https://github.com/c0nsumer/madtracker/releases) and install it: a setup `.exe` or a portable zip for Windows 10 or 11, a `.dmg` for a Mac with Apple silicon running macOS 14 or newer, or a tarball for 64-bit Linux.
 
 **NOTE**: The builds aren't code-signed, so macOS and Windows warn about them the first time they're opened. [Installing](docs/installing.md) walks through getting past that.
 
@@ -144,7 +146,9 @@ The setup, test, and lint commands are in [Building](docs/building.md), along wi
 
 MadTracker is developed by Steve Vigneau ([nuxx.net](https://nuxx.net)), with Claude Code, an AI coding tool.
 
-This project would not have been possible without the partnership with Glenn OConner, the current scoring wizard at Mad Track Arena. An additional thank-you to Kevin Morrison, whose feedback on scoring methodology guided and polished MadTracker getting it ready for initial release. Visual enhancements to the scoreboard originated with [PR #1](https://github.com/c0nsumer/madtracker/pull/1) contributed by [@fredfhammer](https://github.com/fredfhammer).
+This project would not have been possible without the partnership with Glenn OConner, the current scoring wizard at Mad Track Arena. An additional thank-you to Kevin Morrison, whose feedback on scoring methodology guided and polished MadTracker getting it ready for initial release.
+
+Visual enhancements to the scoreboard originated with [PR #1](https://github.com/c0nsumer/madtracker/pull/1) contributed by [@fredfhammer](https://github.com/fredfhammer).
 
 It's built on these open-source components:
 
