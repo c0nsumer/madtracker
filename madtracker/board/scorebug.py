@@ -1,9 +1,10 @@
 """The score sequence for the standings tables: when each total changes.
 
 A play is one sprint's score changes. Each rider's or team's points slam
-onto its total, hold, and the new total rises in; a sprint plays one at
-a time in sprint order, and the rows reorder only after the last total
-has landed. A quiet play is a change with no new scoring to play (an
+onto its total, hold, and the new total rises in. A sprint's steps start
+STEP_GAP_MS apart in sprint order, each on its own whole timeline, so
+several chips stand on the board at once. The rows reorder only after
+the last total has landed. A quiet play is a change with no new scoring to play (an
 Undo, a correction): its figures crossfade to the ones that stand while
 the rows slide, all in one REORDER_MS move with no chip. This module is
 timing only, with no painting, so the rules are tested without a display.
@@ -25,8 +26,10 @@ RING_MS = 320
 SHEEN_MS = 420
 SWAP_AT_MS = 1160
 SWAP_MS = 380
-# One rider's or team's whole step; the next step starts when it ends.
-STEP_MS = 1160
+# How far apart a play's steps start. Each step keeps its whole timeline,
+# so a step's chip is as readable as when it plays alone, and a sprint's
+# new totals come in a beat apart rather than one after another.
+STEP_GAP_MS = 500
 REORDER_MS = 600
 # Queue speed while two or more plays wait behind the one playing, so a
 # burst of sprints catches up to the newest totals.
@@ -82,7 +85,8 @@ class Frame:
     # What each cell shows: the old value until its step's swap starts.
     totals: dict[Key, int]
     laps: dict[Key, int]
-    # Ms into the key's step, while its chip or swap shows.
+    # Ms into the key's step, while its chip or swap shows, in step order,
+    # so a later chip draws over an earlier one's ring and sheen.
     chips: dict[Key, float]
     # Fractional row index per key.
     rows: dict[Key, float]
@@ -106,7 +110,7 @@ def intro_row(ms: float, row: int) -> float:
 
 
 def _reorder_at(play: Play) -> float:
-    return (len(play.steps) - 1) * STEP_MS + SWAP_AT_MS + SWAP_MS
+    return (len(play.steps) - 1) * STEP_GAP_MS + SWAP_AT_MS + SWAP_MS
 
 
 def duration(play: Play) -> float:
@@ -122,7 +126,7 @@ def _frame_at(play: Play, t: float) -> Frame:
     laps: dict[Key, int] = {}
     chips: dict[Key, float] = {}
     for i, step in enumerate(play.steps):
-        local = t - i * STEP_MS
+        local = t - i * STEP_GAP_MS
         landed = local >= SWAP_AT_MS
         totals[step.key] = step.new if landed else step.old
         laps[step.key] = step.new_laps if landed else step.old_laps

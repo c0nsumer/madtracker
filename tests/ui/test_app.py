@@ -4146,7 +4146,7 @@ def test_a_points_race_sprint_plays_on_the_board_and_undo_stops_it(make_app, tmp
     clock.advance(scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(rows) + scorebug.INTRO_HOLD_MS + 100)
     c.board.grab()
     assert page.scoring_now() and chips == [f"+{totals['12']}"]
-    clock.advance(scorebug.STEP_MS)
+    clock.advance(scorebug.STEP_GAP_MS)
     c.board.grab()
     assert chips[-1] == f"+{totals['7']}"
     assert c.undo(), c.main.surface.problem.text()

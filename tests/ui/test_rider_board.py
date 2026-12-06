@@ -9,6 +9,7 @@ from PySide6.QtCore import QRect, QRectF
 from PySide6.QtGui import QColor, QFontMetricsF, QImage
 
 from madtracker.board import payloads as P
+from madtracker.board import scorebug
 from ui.board_helpers import record_looks, render, strings
 
 # Invented riders: thirty distinct names of usual lengths, one surname long.
@@ -768,7 +769,7 @@ def column(drawn, heading: str) -> dict[int, str]:
 
 
 # Past the end of a two-rider play: both totals landed and the rows moved.
-SETTLED = 2 * 1160 + 380 + 600 + 50
+SETTLED = scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS + scorebug.SWAP_MS + scorebug.REORDER_MS + 50
 
 
 def test_a_points_race_sprint_slams_each_riders_points_in_order_then_reorders(
@@ -795,9 +796,11 @@ def test_a_points_race_sprint_slams_each_riders_points_in_order_then_reorders(
         assert heading in at
     # Rows hold their old order while the totals play.
     assert order(at, list(range(9))) == list(range(9))
-    at = frame(w, clock, drawn, scorebug.STEP_MS + 100)
+    at = frame(w, clock, drawn, scorebug.STEP_GAP_MS + 100)
+    assert "+5" in at and "+3" in at and "61" not in at
+    at = frame(w, clock, drawn, scorebug.SWAP_AT_MS + 100)
     assert "+3" in at and "61" in at
-    land = scorebug.STEP_MS + scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+    land = scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS + scorebug.SWAP_MS
     held = frame(w, clock, drawn, land - 10)[name(2)][0].center().y()
     mid = frame(w, clock, drawn, land + scorebug.REORDER_MS / 2)[name(2)][0].center().y()
     at = frame(w, clock, drawn, SETTLED)
@@ -805,6 +808,36 @@ def test_a_points_race_sprint_slams_each_riders_points_in_order_then_reorders(
     assert "+5" not in at and "+3" not in at
     assert order(at, list(range(9))) == [2, 0, 1, 4, 3, 5, 6, 7, 8]
     assert not page.scoring_now()
+
+
+def test_a_six_place_sprint_on_a_full_page_overlaps_its_chips_then_rests_as_a_fresh_board(
+    qtbot, drawn, monkeypatch
+):
+    """On a page of short rows, chips a gap apart draw in sprint order, so
+    a later chip lands over the one before; each total lands at its own
+    step's time; the table at rest is the board a fresh feed draws."""
+    chips = record_score_chips(monkeypatch)
+    prev = table(16)
+    # The last six riders (40 down to 30) score, the last the most.
+    data = scored(prev, {15: 20, 14: 15, 13: 12, 12: 9, 11: 6, 10: 3}, status="After Sprint 3 of 8")
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", data)
+    page = w.pages["sprint_points"]
+    gap, land = scorebug.STEP_GAP_MS, scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+    chips.clear()
+    frame(w, clock, drawn, 2 * gap + 100)
+    assert [c[0] for c in chips] == ["+20", "+15", "+12"]
+    # Each chip rests on its own rider's row, one row apart up the table.
+    ys = [c[3].center().y() for c in chips]
+    assert ys[0] > ys[1] > ys[2]
+    at = frame(w, clock, drawn, 2 * gap + scorebug.SWAP_AT_MS + 100)
+    assert {"50", "47", "46"} <= set(at)
+    held = frame(w, clock, drawn, 5 * gap + land - 10)
+    assert order(held, list(range(16))) == list(range(16))
+    frame(w, clock, drawn, 5 * gap + land + scorebug.REORDER_MS + 10)
+    assert not page.scoring_now()
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
+    assert w.grab().toImage() == fresh.grab().toImage()
 
 
 def test_the_leaders_bar_moves_to_the_new_leader_once_the_totals_land(qtbot, drawn, monkeypatch):
@@ -1142,7 +1175,7 @@ def test_the_rider_transition_cancels_on_undo_and_survives_a_redraw(qtbot, drawn
     w.set_layout("sprint_points", data)
     frame(w, clock, drawn, 300)
     w.set_layout("sprint_points", scored(data, {6: 2}))
-    for ms in (50, scorebug.STEP_MS + 100, SETTLED):
+    for ms in (50, scorebug.STEP_GAP_MS + 100, SETTLED):
         frame(w, clock, drawn, intro_end() + ms)
     assert list(dict.fromkeys(c[0] for c in chips)) == ["+5", "+3", "+2"]
     # Undo back to the start list.
@@ -1220,7 +1253,7 @@ def test_a_long_field_comes_in_on_the_page_that_holds_the_first_scorers(qtbot, d
     at = frame(w, clock, drawn, intro_end(9) - 1)
     assert order(at, list(range(18))) == list(range(9, 18))
     assert {"10", "18"} <= set(at)
-    for ms in (50, scorebug.STEP_MS + 100, SETTLED):
+    for ms in (50, scorebug.STEP_GAP_MS + 100, SETTLED):
         frame(w, clock, drawn, intro_end(9) + ms)
     assert list(dict.fromkeys(c[0] for c in chips)) == ["+5", "+3"]
     assert not page.scoring_now()

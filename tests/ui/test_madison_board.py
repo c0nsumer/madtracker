@@ -8,7 +8,7 @@ from PySide6.QtCore import QRectF
 from PySide6.QtGui import QColor, QImage, QPainter
 
 from madtracker.board import payloads as P
-from madtracker.board import sample
+from madtracker.board import sample, scorebug
 from madtracker.control import formats
 from ui.board_helpers import record_looks, render, strings
 
@@ -1876,7 +1876,7 @@ def order(at: dict, names: list[str]) -> list[str]:
 
 RIDERS = ["Okafor", "Delgado", "Kowalczyk", "Whitfield", "Ferreira"]
 # Past the end of a two-team play: both totals landed and the rows moved.
-SETTLED = 2 * 1160 + 380 + 600 + 50
+SETTLED = scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS + scorebug.SWAP_MS + scorebug.REORDER_MS + 50
 
 
 def test_a_sprint_slams_each_teams_points_in_order_then_reorders(qtbot, drawn, monkeypatch):
@@ -1897,10 +1897,13 @@ def test_a_sprint_slams_each_teams_points_in_order_then_reorders(qtbot, drawn, m
     assert at["+5"][0].right() == pytest.approx(at["28"][0].right(), abs=1)
     # Rows hold their old order while the totals play.
     assert order(at, RIDERS) == RIDERS
-    at = frame(w, clock, drawn, scorebug.STEP_MS + 100)
+    # Orange's chip comes in a gap after Red's, with Red's still on its total.
+    at = frame(w, clock, drawn, scorebug.STEP_GAP_MS + 100)
+    assert "+5" in at and "+3" in at and "33" not in at
+    at = frame(w, clock, drawn, scorebug.SWAP_AT_MS + 100)
     assert "+3" in at and "33" in at
     # The reorder: Orange slides up past Blue after the last total lands.
-    land = scorebug.STEP_MS + scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+    land = scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS + scorebug.SWAP_MS
     held = frame(w, clock, drawn, land - 10)["Kowalczyk"][0].center().y()
     mid = frame(w, clock, drawn, land + scorebug.REORDER_MS / 2)["Kowalczyk"][0].center().y()
     at = frame(w, clock, drawn, SETTLED)
@@ -1908,6 +1911,38 @@ def test_a_sprint_slams_each_teams_points_in_order_then_reorders(qtbot, drawn, m
     assert "+5" not in at and "+3" not in at
     assert order(at, RIDERS) == ["Okafor", "Kowalczyk", "Delgado", "Whitfield", "Ferreira"]
     assert not w.pages["madison"].scoring_now()
+
+
+def test_a_four_place_sprint_overlaps_its_chips_then_rests_as_a_fresh_board(
+    qtbot, drawn, monkeypatch
+):
+    """Each team's chip starts a gap after the one before, so several stand
+    at once, drawn in sprint order; each total lands at its own step's
+    time; the rows reorder once the last has landed; the table at rest is
+    the board a fresh feed of the final table draws."""
+    chips = record_chips(monkeypatch)
+    prev = standings(5)
+    # Red 28, Yellow 26, Blue 22, Orange 21, Black 16.
+    data = scored(prev, {"Black": 30, "Yellow": 20, "Orange": 10, "Blue": 5})
+    w, clock = playing(qtbot, prev)
+    w.set_layout("madison", data)
+    gap, land = scorebug.STEP_GAP_MS, scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+    chips.clear()
+    at = frame(w, clock, drawn, 2 * gap + 100)
+    assert [c for c, *_ in chips] == ["+30", "+20", "+10"]
+    assert "16" not in at and "-14" not in at
+    at = frame(w, clock, drawn, scorebug.SWAP_AT_MS + 100)
+    assert "16" in at and "26" not in at
+    at = frame(w, clock, drawn, gap + scorebug.SWAP_AT_MS + 100)
+    assert "26" in at and "21" not in at
+    held = frame(w, clock, drawn, 3 * gap + land - 10)
+    assert order(held, RIDERS) == RIDERS
+    mid = frame(w, clock, drawn, 3 * gap + land + scorebug.REORDER_MS / 2)
+    assert held["Whitfield"][0].center().y() > mid["Whitfield"][0].center().y()
+    frame(w, clock, drawn, 3 * gap + land + scorebug.REORDER_MS + 10)
+    assert not w.pages["madison"].scoring_now()
+    fresh = render(qtbot, "madison", copy.deepcopy(data))
+    assert w.grab().toImage() == fresh.grab().toImage()
 
 
 def test_the_chip_shows_the_change_to_the_total(qtbot, drawn, monkeypatch):
@@ -2279,7 +2314,7 @@ def test_a_redraw_mid_sequence_leaves_it_playing(qtbot, drawn):
     w.set_layout("madison", quiet(data))
     at = frame(w, clock, drawn, 600)
     assert "+5" in at and w.pages["madison"].scoring_now()
-    assert "+3" in frame(w, clock, drawn, scorebug.STEP_MS + 100)
+    assert "+3" in frame(w, clock, drawn, scorebug.STEP_GAP_MS + 100)
 
 
 def test_a_race_switch_mid_sequence_plays_nothing(qtbot, drawn):
@@ -2330,7 +2365,7 @@ def test_a_team_scoring_off_the_shown_page_updates_quietly(qtbot, drawn):
     w2, clock2 = playing(qtbot, prev)
     w2.set_layout("madison", scored(prev, {"Red": 5, "Pink": 3}))
     assert "+5" in frame(w2, clock2, drawn, 100)
-    assert "+3" not in frame(w2, clock2, drawn, scorebug.STEP_MS + 100)
+    assert "+3" not in frame(w2, clock2, drawn, scorebug.STEP_GAP_MS + 100)
 
 
 def test_a_resize_mid_sequence_ends_on_the_new_sizes_end_picture(qtbot, drawn):
@@ -2529,7 +2564,7 @@ def test_a_team_whose_total_did_not_change_gets_no_chip(qtbot, drawn, monkeypatc
     prev = standings(5)
     w, clock = playing(qtbot, prev)
     w.set_layout("madison", scored(prev, {"Red": 5, "Blue": 0}))
-    frame(w, clock, drawn, scorebug.STEP_MS + 100)
+    frame(w, clock, drawn, scorebug.STEP_GAP_MS + 100)
     assert {s for s, *_ in chips} == {"+5"}
     # Nothing left to play: the table updates quietly.
     w2, _clock2 = playing(qtbot, prev)

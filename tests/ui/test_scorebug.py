@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
+
 from madtracker.board.motion import ease_out
 from madtracker.board.scorebug import (
     REORDER_MS,
     RUSH,
-    STEP_MS,
+    STEP_GAP_MS,
     SWAP_AT_MS,
     SWAP_MS,
     Play,
@@ -23,6 +25,13 @@ def play(*steps, before=(A, B), after=(A, B)) -> Play:
     return Play(steps=tuple(steps), before=tuple(before), after=tuple(after))
 
 
+def sprint(n: int) -> Play:
+    """A sprint of ``n`` placings over ``n`` rows, last place first, so it reverses the order."""
+    keys = tuple((str(i),) for i in range(n))
+    steps = tuple(Step(k, 0, n - i, 0, 0) for i, k in enumerate(keys))
+    return Play(steps=steps, before=keys[::-1], after=keys)
+
+
 def test_one_step_slams_holds_then_swaps_to_the_new_total():
     q = ScoreQueue()
     q.push(play(Step(A, 23, 28, 1, 1)), now=0)
@@ -34,17 +43,51 @@ def test_one_step_slams_holds_then_swaps_to_the_new_total():
 def test_chips_count_ms_into_their_step():
     q = ScoreQueue()
     q.push(play(Step(A, 0, 5, 0, 0), Step(B, 0, 5, 0, 0)), now=0)
-    f = q.frame(STEP_MS + 50)
-    assert f.chips[B] == 50 and f.chips[A] == STEP_MS + 50
+    f = q.frame(STEP_GAP_MS + 50)
+    assert f.chips[B] == 50 and f.chips[A] == STEP_GAP_MS + 50
 
 
-def test_a_sprint_plays_one_team_at_a_time_in_order():
+def test_a_sprints_steps_start_a_gap_apart_in_order():
+    p = sprint(6)
+    q = ScoreQueue()
+    q.push(p, now=0)
+    # Half a second apart: the next step starts while the one before still holds its chip.
+    for k, step in enumerate(p.steps):
+        start = k * 500
+        if k:
+            assert step.key not in q.frame(start - 1).chips
+        assert q.frame(start + 1).chips[step.key] == pytest.approx(1)
+
+
+def test_chips_stand_together_midway_and_draw_in_step_order():
+    p = sprint(4)
+    q = ScoreQueue()
+    q.push(p, now=0)
+    # Each step holds its chip until its swap ends, so three overlap here.
+    f = q.frame(2 * STEP_GAP_MS + 100)
+    assert list(f.chips) == [s.key for s in p.steps[:3]]
+    assert list(f.chips.values()) == [2 * STEP_GAP_MS + 100, STEP_GAP_MS + 100, 100]
+
+
+def test_each_total_lands_at_its_own_steps_swap():
+    p = sprint(4)
+    q = ScoreQueue()
+    q.push(p, now=0)
+    for k, step in enumerate(p.steps):
+        swap = k * STEP_GAP_MS + SWAP_AT_MS
+        assert q.frame(swap - 1).totals[step.key] == step.old
+        assert q.frame(swap + 1).totals[step.key] == step.new
+        assert q.frame(swap + 1).laps[step.key] == step.new_laps
+
+
+def test_a_sprint_plays_its_teams_in_order():
     q = ScoreQueue()
     q.push(play(Step(A, 0, 5, 0, 0), Step(B, 0, 3, 0, 0)), now=0)
-    assert B not in q.frame(STEP_MS - 1).chips
-    assert B in q.frame(STEP_MS + 1).chips
-    assert q.frame(STEP_MS + 1).totals[B] == 0
-    assert q.frame(STEP_MS + 1).totals[A] == 5
+    assert B not in q.frame(STEP_GAP_MS - 1).chips
+    assert B in q.frame(STEP_GAP_MS + 1).chips
+    assert q.frame(STEP_GAP_MS + 1).totals[B] == 0
+    assert q.frame(SWAP_AT_MS + 1).totals[A] == 5
+    assert q.frame(SWAP_AT_MS + 1).totals[B] == 0
 
 
 def test_rows_reorder_only_after_the_last_total_lands():
@@ -56,13 +99,56 @@ def test_rows_reorder_only_after_the_last_total_lands():
     )
     q = ScoreQueue()
     q.push(p, now=0)
-    start = STEP_MS + LAND
+    start = STEP_GAP_MS + LAND
     assert q.frame(start - 1).rows == {A: 0, B: 1}
     mid = q.frame(start + REORDER_MS / 2).rows
     assert mid[A] == 0 + ease_out(0.5) and mid[B] == 1 - ease_out(0.5)
     assert q.frame(start + REORDER_MS - 1).rows[A] > 0.99
-    assert duration(p) == STEP_MS + LAND + REORDER_MS
+    assert duration(p) == STEP_GAP_MS + LAND + REORDER_MS
     assert q.frame(duration(p) + 1) is None
+
+
+@pytest.mark.parametrize("n", [4, 6])
+def test_the_reorder_starts_as_the_last_total_has_landed(n):
+    p = sprint(n)
+    q = ScoreQueue()
+    q.push(p, now=0)
+    start = (n - 1) * STEP_GAP_MS + LAND
+    assert q.frame(start - 1).rows == {s.key: n - 1 - i for i, s in enumerate(p.steps)}
+    assert q.frame(start - 1).totals == {s.key: s.new for s in p.steps}
+    assert q.frame(start + REORDER_MS / 2).rows[p.steps[0].key] == pytest.approx(
+        n - 1 - (n - 1) * ease_out(0.5)
+    )
+    assert duration(p) == start + REORDER_MS
+    assert q.busy(duration(p) - 1) and not q.busy(duration(p) + 1)
+
+
+def test_a_four_place_sprint_is_in_order_well_inside_four_seconds():
+    assert duration(sprint(4)) == 3 * 500 + LAND + REORDER_MS == 3640
+    assert duration(sprint(6)) == 4640
+
+
+def test_a_one_step_play_keeps_its_timing():
+    p = play(Step(A, 0, 20, 0, 1), before=(B, A), after=(A, B))
+    assert duration(p) == SWAP_AT_MS + SWAP_MS + REORDER_MS
+    q = ScoreQueue()
+    q.push(p, now=0)
+    assert q.frame(SWAP_AT_MS - 1).laps[A] == 0
+    assert q.frame(SWAP_AT_MS + 1).laps[A] == 1
+    assert q.frame(LAND - 1).rows == {B: 0, A: 1}
+
+
+def test_rush_halves_a_sprints_gap():
+    p = sprint(4)
+    q = ScoreQueue()
+    q.push(p, now=0)
+    q.push(play(Step(A, 0, 5, 0, 0)), now=0)
+    q.push(play(Step(A, 5, 8, 0, 0)), now=0)
+    second = p.steps[1].key
+    assert second not in q.frame(249).chips
+    assert second in q.frame(251).chips
+    assert q.playing(duration(p) / RUSH - 1) is p
+    assert q.playing(duration(p) / RUSH + 1) is not p
 
 
 def _plays():
