@@ -27,6 +27,7 @@ What changed in each release build. Newest first, AI generated.
 - An exported PDF now opens in the PDF viewer, ready to print. Settings has **Open PDFs after export** to turn this off. The USAC CSV is never opened.
 - Settings has shorter labels under two headings, **Scoreboard** and **Backups and Exports**. **Backup folder** is now **Extra backup**, and its field is empty until a folder is chosen. **Riders on the scoreboard** is now **Rider details**. **Rulesets...** is at the bottom left.
 - In an Elimination, the first rider put out starts moving to the red Eliminated card while the riders are still coming in on the scoreboard, so it reads as one motion.
+- When a race's first score is recorded, the scoreboard plays the first points as the table's first row comes in, while the rows below are still coming in, so it reads as one motion. Before, the whole table came in and paused first.
 - The scoreboard's motion is paced by a precise timer, so it is smoother on Windows.
 - Fixed the **Edit** and **Score** switch's two sides standing past the lower edge of its frame.
 

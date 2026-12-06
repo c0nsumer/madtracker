@@ -1540,11 +1540,18 @@ def turning(qtbot, n: int = 9, changes: dict[int, int] | None = None):
     return w, clock, scored(zero_table(n), changes or {2: 5, 4: 3})
 
 
-def intro_end(rows: int = 9) -> float:
-    """When the start list has cleared, the rows have come in, the hold has ended, and the first score plays."""
+def intro_end() -> float:
+    """When the start list has cleared and the table's first row is in: the first score plays then, under the rows still coming in."""
     from madtracker.board import scorebug
 
-    return scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(rows) + scorebug.INTRO_HOLD_MS
+    return scorebug.INTRO_CLEAR_MS + scorebug.INTRO_FADE_MS
+
+
+def rows_in(rows: int = 9) -> float:
+    """When the start list has cleared and the page's ``rows`` rows have all come in."""
+    from madtracker.board import scorebug
+
+    return scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(rows)
 
 
 def bare(img: QImage) -> QImage:
@@ -1562,22 +1569,22 @@ def test_no_place_is_in_the_accent_until_the_first_score_has_made_a_leader(
     """The table comes in from the start list at 0, with no places and no
     bar: nobody leads yet. The places, the leader's in the accent, and the
     leader's bar arrive as the last total rises in."""
-    from madtracker.board import scorebug
     from madtracker.board import theme as t
 
     bands = record_bands(monkeypatch)
     w, clock, data = turning(qtbot)
     w.set_layout("sprint_points", data)
-    rows_in = scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(9)
 
     def bars(at: float) -> list:
         bands.clear()
         shown = frame(w, clock, drawn, at)
         return shown, [b["color"] for b in bands]
 
-    shown, colors = bars(rows_in)
-    assert "1" not in shown and colors == [None] * 9
     shown, colors = bars(intro_end() + 100)
+    assert "1" not in shown and colors == [None] * len(colors) and colors
+    shown, colors = bars(rows_in())
+    assert "1" not in shown and colors == [None] * 9
+    shown, colors = bars(rows_in() + 100)
     assert "1" not in shown and colors == [None] * 9
     at, colors = bars(intro_end() + SETTLED)
     assert at["1"][2] == t.ACCENT.name() and at["2"][2] == t.TEXT.name()
@@ -1606,9 +1613,13 @@ def test_a_page_that_fails_to_paint_ends_its_painter(qtbot, monkeypatch):
     assert page.grab().toImage() == picture
 
 
-def test_the_rider_start_list_clears_then_the_table_comes_in_before_the_first_chip(
+def test_the_rider_start_list_clears_then_the_first_chip_plays_as_the_table_comes_in(
     qtbot, drawn, monkeypatch
 ):
+    """The start list clears, then the table's rows come in top to bottom.
+    The first chip starts as the first row is in, while the rows below it
+    are still coming in, and every row is in, in its standings order, by
+    the time the rows' turn ends."""
     from madtracker.board import scorebug
     from madtracker.board import theme as t
 
@@ -1657,17 +1668,34 @@ def test_the_rider_start_list_clears_then_the_table_comes_in_before_the_first_ch
     assert 0 <= first[1] < last[1] <= scorebug.INTRO_DRIFT * page.u
     assert seen["TOTAL"] == pytest.approx(first)
     assert name(8) not in seen
-    # The zero table holds in its standings order, no leader and no chip,
-    # until the wipe, the rows, and the hold end.
+    # Before the first chip, the first row is in at full strength and the
+    # rows below it have begun, further in the higher they stand, in the
+    # order the first sprint leaves them, with no leader and no chip.
+    standing = [2, 4, 0, 1, 3, 5, 6, 7, 8]
     looks.clear()
     bands.clear()
     at = frame(w, clock, drawn, intro_end() - 1)
-    assert not chips and order(at, list(range(9))) == [2, 4, 0, 1, 3, 5, 6, 7, 8]
-    assert strings(drawn).count("0") == 9
-    assert {(op, dx) for _s, op, dx in looks} == {(1.0, 0.0)}
-    assert len(bands) == 9 and t.ACCENT.name() not in {b["color"] for b in bands}
+    begun = order(at, list(range(9)))
+    assert not chips and begun == standing[: len(begun)] and len(begun) >= 7
+    assert strings(drawn).count("0") == len(begun)
+    seen = {s: op for s, op, _dx in looks}
+    assert seen[name(2)] > 0.999 and seen[name(2)] > seen[name(1)] > seen[name(6)] > 0
+    assert t.ACCENT.name() not in {b["color"] for b in bands}
+    # The first chip plays while the lowest rows are still coming in.
+    looks.clear()
     frame(w, clock, drawn, intro_end() + 50)
     assert [c[0] for c in chips] == ["+5"]
+    seen = {s: op for s, op, _dx in looks}
+    assert seen[name(2)] == 1.0 and 0 < seen[name(6)] < 1 and name(7) not in seen
+    # Once the rows' turn ends, every row is in at full strength, in its
+    # standings order, and nobody leads yet.
+    looks.clear()
+    bands.clear()
+    at = frame(w, clock, drawn, rows_in())
+    assert order(at, list(range(9))) == standing
+    names = {name(i) for i in range(9)}
+    assert {(op, dx) for s, op, dx in looks if s in names} == {(1.0, 0.0)}
+    assert len(bands) == 9 and t.ACCENT.name() not in {b["color"] for b in bands}
 
 
 def test_the_rider_transition_cancels_on_undo_and_survives_a_redraw(qtbot, drawn, monkeypatch):
@@ -1766,11 +1794,11 @@ def test_a_long_field_comes_in_on_the_page_that_holds_the_first_scorers(qtbot, d
     w, clock, data = turning(qtbot, 18, {12: 5, 14: 3, 1: 2})
     w.set_layout("sprint_points", data)
     page = w.pages["sprint_points"]
-    at = frame(w, clock, drawn, intro_end(9) - 1)
+    at = frame(w, clock, drawn, rows_in(9) - 1)
     assert order(at, list(range(18))) == [12, 14, 1, 0, 2, 3, 4, 5, 6]
     assert not {"1", "9", "18"} & set(at)
     for ms in (50, scorebug.STEP_GAP_MS + 100, 2 * scorebug.STEP_GAP_MS + 100, SETTLED):
-        frame(w, clock, drawn, intro_end(9) + ms)
+        frame(w, clock, drawn, intro_end() + ms)
     assert list(dict.fromkeys(c[0] for c in chips)) == ["+5", "+3", "+2"]
     assert not page.scoring_now()
 
@@ -1779,19 +1807,174 @@ def test_a_first_lap_lost_brings_a_long_table_in_on_the_page_that_holds_it(
     qtbot, drawn, monkeypatch
 ):
     """A lap lost as the race's first entry puts its rider last, on the
-    second page, so the table comes in there and the stands see the chip."""
+    second page, so the table comes in there and the stands see the chip.
+    The chip waits for its row, the page's last, to be all the way in."""
     chips = record_score_chips(monkeypatch)
     w, clock, _first = turning(qtbot, 18)
     data = scored(zero_table(18), {3: -20}, kind="lap_lost", laps={3: -1})
     w.set_layout("sprint_points", data)
     page = w.pages["sprint_points"]
-    at = frame(w, clock, drawn, intro_end(9) - 1)
+    frame(w, clock, drawn, intro_end() + 50)
+    assert not chips and page.scoring_now()
+    at = frame(w, clock, drawn, rows_in(9) - 1)
     assert order(at, list(range(18))) == [*range(10, 18), 3]
-    assert "18" not in at
-    frame(w, clock, drawn, intro_end(9) + 50)
+    assert "18" not in at and not chips
+    frame(w, clock, drawn, rows_in(9) + 50)
     assert [c[0] for c in chips] == ["−20"]
-    frame(w, clock, drawn, intro_end(9) + SETTLED)
+    frame(w, clock, drawn, rows_in(9) + SETTLED)
     assert not page.scoring_now()
+
+
+def row_marks(seen, top: float, rh: float, slot: int) -> list[tuple[str, QRectF, float]]:
+    """The marks drawn on the table's row ``slot``, by where they stand."""
+    lo, hi = top + slot * rh, top + (slot + 1) * rh
+    return [(s, r, op) for s, r, op, _size in seen if lo <= r.center().y() < hi and op > 0]
+
+
+def test_the_first_chip_starts_as_the_first_row_is_in_under_the_rows_still_coming(
+    qtbot, monkeypatch
+):
+    """The first score's plays join the queue as the table's first row is
+    in. While the play paints, every row still coming in is drawn as far
+    in as the turn has it, each of its marks at the row's strength and
+    drift, and none of them at full strength before its time."""
+    marks = record_marks(monkeypatch)
+    chips = record_score_chips(monkeypatch)
+    w, clock, data = turning(qtbot)
+    w.set_layout("sprint_points", data)
+    page = w.pages["sprint_points"]
+    assert page._turn.release == intro_end()
+    marks_at(w, clock, marks, intro_end() - 1)
+    assert not chips
+    at = intro_end() + 120
+    seen = marks_at(w, clock, marks, at)
+    assert page._turn is None and [c[0] for c in chips] == ["+5"]
+    lay = page._rider_layout[1]
+    still = 0
+    for slot in range(9):
+        k = scorebug.intro_row(at - scorebug.INTRO_CLEAR_MS, slot)
+        row = row_marks(seen, lay.rows_top, lay.rh, slot)
+        if k <= 0:
+            assert not row, slot
+            continue
+        assert row, slot
+        if slot < 2:
+            # The two riders whose chips play: their rows are all the way in.
+            assert k == 1.0
+            continue
+        still += k < 1
+        assert [op for _s, _r, op in row] == pytest.approx([k] * len(row)), slot
+    assert still >= 3
+    # The names drift in from the right as far as their rows have come.
+    rest = render(qtbot, "sprint_points", copy.deepcopy(data))
+    rest_seen = marks_at(rest, clock, marks, at)
+    for slot in range(2, 9):
+        k = scorebug.intro_row(at - scorebug.INTRO_CLEAR_MS, slot)
+        if 0 < k < 1:
+            played = row_marks(seen, lay.rows_top, lay.rh, slot)
+            still_x = {s: r.x() for s, r, _op in row_marks(rest_seen, lay.rows_top, lay.rh, slot)}
+            drift = scorebug.INTRO_DRIFT * page.u * (1 - k)
+            for s, r, _op in played:
+                if s in still_x and not s.isdigit():
+                    assert r.x() == pytest.approx(still_x[s] + drift, abs=0.01), (slot, s)
+
+
+def test_the_turn_hands_over_to_the_play_with_nothing_jumping(qtbot, monkeypatch):
+    """The last frame the turn draws and the first the play draws are the
+    same picture: the same marks, each where it stood and at the strength
+    it had, moved only as the rows' turn moves them in a millisecond."""
+    marks = record_marks(monkeypatch)
+    w, clock, data = turning(qtbot)
+    w.set_layout("sprint_points", data)
+    page = w.pages["sprint_points"]
+    release = page._turn.release
+    before = marks_at(w, clock, marks, release - 1)
+    assert page._turn is not None
+    after = marks_at(w, clock, marks, release)
+    assert page._turn is None and page.scoring_now()
+
+    def shown(seen):
+        return sorted((s, r.y(), r.x(), op) for s, r, op, _size in seen if op > 0)
+
+    a, b = shown(before), shown(after)
+    assert [m[:2] for m in a] == [m[:2] for m in b]
+    for (s, _y, x0, op0), (_s, _y1, x1, op1) in zip(a, b, strict=True):
+        assert abs(x1 - x0) < 0.25 and abs(op1 - op0) < 0.01, s
+
+
+def test_a_first_penalty_waits_for_its_row_to_come_in_before_its_chip(qtbot, drawn, monkeypatch):
+    """A penalty as the race's first entry puts its rider last on the page.
+    Its chip waits for that row to be all the way in: the least wait that
+    keeps the chip off a row still coming in. The table then rests as a
+    fresh board."""
+    chips = record_score_chips(monkeypatch)
+    marks = record_marks(monkeypatch)
+    w, clock, _first = turning(qtbot)
+    data = scored(zero_table(9), {0: -5}, kind="penalty", penalties={0: -5})
+    w.set_layout("sprint_points", data)
+    page = w.pages["sprint_points"]
+    # The rider's row is the ninth; it is in INTRO_STAGGER_MS a row after the first.
+    assert page._turn.release == intro_end() + 8 * scorebug.INTRO_STAGGER_MS == rows_in(9)
+    marks_at(w, clock, marks, intro_end() + 50)
+    assert not chips and page.scoring_now()
+    # The play's first frame is the turn's last, pixel for pixel, but for
+    # the last row's own drift in that millisecond, a ten-millionth of a pixel.
+    lay = page._rider_layout[1]
+    clock.advance(rows_in(9) - 1 - clock.now())
+    marks.clear()
+    last = page.grab().toImage()
+    was = sorted((s, r.x(), r.y(), op) for s, r, op, _size in marks if op > 0)
+    assert not chips and page._turn is not None
+    clock.advance(1)
+    marks.clear()
+    first = page.grab().toImage()
+    now = sorted((s, r.x(), r.y(), op) for s, r, op, _size in marks if op > 0)
+    assert page._turn is None
+    assert [m[0] for m in was] == [m[0] for m in now]
+    flat = [v for m in now for v in m[1:]]
+    assert [v for m in was for v in m[1:]] == pytest.approx(flat, abs=1e-5)
+    top = lay.rows_top + 8 * lay.rh
+    above = QRect(0, 0, first.width(), math.floor(top))
+    below = QRect(0, math.ceil(top + lay.rh), first.width(), first.height())
+    assert first.copy(above) == last.copy(above) and first.copy(below) == last.copy(below)
+    seen = marks_at(w, clock, marks, rows_in(9) + 50)
+    assert list(dict.fromkeys(c[0] for c in chips)) == ["−5"]
+    assert {op for s, _r, op in row_marks(seen, lay.rows_top, lay.rh, 8) if s == name(0)} == {1.0}
+    frame(w, clock, drawn, rows_in(9) + SETTLED)
+    assert not page.scoring_now()
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+
+def test_the_tv_and_preview_agree_while_the_first_chip_plays_under_the_rows(qtbot):
+    """The preview's first frame comes partway through the first play,
+    with rows still coming in, and is the TV's picture; so is a board
+    hidden through the play and shown at rest."""
+    from madtracker.board.motion import ManualClock
+    from madtracker.board.window import ScoreboardWindow
+
+    data = scored(zero_table(9), {2: 5, 4: 3})
+    clock = ManualClock()
+    boards = []
+    for _ in range(3):
+        w = ScoreboardWindow("Test Velodrome", "Test Event")
+        qtbot.addWidget(w)
+        w.resize(1920, 1080)
+        w.set_clock(clock)
+        w.set_layout("pre_race", start_list(9))
+        w.grab()
+        boards.append(w)
+    for w in boards:
+        w.set_layout("sprint_points", data)
+    tv, preview, hidden = boards
+    for at in range(0, int(intro_end()) + 121, 16):
+        clock.advance(at - clock.now())
+        tv.grab()
+    assert tv.grab().toImage() == preview.grab().toImage()
+    clock.advance(rows_in() + 40 - clock.now())
+    assert tv.grab().toImage() == preview.grab().toImage()
+    clock.advance(intro_end() + SETTLED - clock.now())
+    assert tv.grab().toImage() == hidden.grab().toImage()
 
 
 def test_the_first_sprint_comes_in_in_its_standings_order_and_plays_down_the_list(
@@ -1810,12 +1993,19 @@ def test_the_first_sprint_comes_in_in_its_standings_order_and_plays_down_the_lis
     standing = [6, 3, 7, 0, 1, 2, 4, 5, 8]
 
     def ys(at: dict) -> dict[int, float]:
-        return {i: at[name(i)][0].center().y() for i in range(9)}
+        return {i: at[name(i)][0].center().y() for i in range(9) if name(i) in at}
 
+    # Each row stands on the line it rests on; one coming in only drifts
+    # in from the right.
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
+    held = ys(frame(fresh, clock, drawn, 0))
+    assert sorted(held, key=held.get) == standing
+    # The rows come in in their standings order as the first chip starts.
     at = frame(w, clock, drawn, intro_end() - 1)
-    assert order(at, list(range(9))) == standing
-    assert strings(drawn).count("0") == 9 and not chips
-    held = ys(at)
+    begun = order(at, list(range(9)))
+    assert begun == standing[: len(begun)] and not chips
+    assert strings(drawn).count("0") == len(begun)
+    assert ys(at).items() <= held.items()
     gap, land = scorebug.STEP_GAP_MS, scorebug.SWAP_AT_MS + scorebug.SWAP_MS
     # Each chip on its own row, the top three rows in step order.
     for i, step in enumerate(("+5", "+3", "+2")):
@@ -1823,7 +2013,8 @@ def test_the_first_sprint_comes_in_in_its_standings_order_and_plays_down_the_lis
         at = frame(w, clock, drawn, intro_end() + i * gap + 100)
         mine = [c for c in chips if c[0] == step]
         assert mine and mine[-1][3].center().y() == pytest.approx(held[standing[i]], abs=1)
-        assert ys(at) == held
+        assert ys(at).items() <= held.items()
+    assert ys(at) == held
     # The play ends when the last total lands, with nothing left to slide.
     end = intro_end() + 2 * gap + land
     assert ys(frame(w, clock, drawn, end - 1)) == held and page.scoring_now()
@@ -1867,7 +2058,11 @@ def test_the_first_sprints_places_fade_in_from_blank_as_its_last_total_lands(
     rest = sorted(s for s, _op in places())
     assert rest == ["1", "1", "3", "4", "5", "6", "7", "8", "9"]
     w.set_layout("sprint_points", data)
-    land = intro_end() + scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS
+    # The tie stands rider 3 above rider 6, the sprint's first step, so the
+    # play waits a row for it to come in.
+    release = w.pages["sprint_points"]._turn.release
+    assert release == intro_end() + scorebug.INTRO_STAGGER_MS
+    land = release + scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS
     strengths, at = [], 0.0
     while at <= land + scorebug.SWAP_MS + 16:
         clock.advance(at - clock.now())

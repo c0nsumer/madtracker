@@ -4156,9 +4156,8 @@ def test_a_madison_sprint_plays_on_the_board_and_undo_stops_it(make_app, tmp_pat
     old = {tuple(r.entry.bibs): r.total for r in getattr(before, "rows", [])}
     gain = next(r.total for r in new.rows if tuple(r.entry.bibs) == first) - old.get(first, 0)
     if isinstance(before, PreRace):
-        # The start list turns into the table before the first score plays.
-        rows = min(page.per_page(), len(new.rows))
-        clock.advance(scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(rows) + scorebug.INTRO_HOLD_MS)
+        # The start list clears, and the first score plays as the table's first row is in.
+        clock.advance(scorebug.INTRO_CLEAR_MS + scorebug.INTRO_FADE_MS)
     clock.advance(100)
     c.board.grab()
     assert page.scoring_now() and chips == [f"+{gain}"]
@@ -4207,7 +4206,7 @@ def test_a_sprint_recorded_while_the_board_is_off_has_played_when_it_comes_back(
 
 def test_a_points_race_sprint_plays_on_the_board_and_undo_stops_it(make_app, tmp_path, monkeypatch):
     """Record Sprint on the demo's Points Race: the start list clears and
-    the table comes in, then plays each rider's points on their total,
+    the table comes in as it plays each rider's points on their total,
     1st first, with no card; an Undo stops the play."""
     from madtracker.board import pages, scorebug
     from madtracker.board.motion import ManualClock
@@ -4234,9 +4233,8 @@ def test_a_points_race_sprint_plays_on_the_board_and_undo_stops_it(make_app, tmp
     assert new.scored.kind == "sprint" and list(new.scored.keys) == [("12",), ("7",)]
     totals = {r.entry.bibs[0]: r.total for r in new.rows}
     page = c.board.pages["sprint_points"]
-    # The start list clears and the table comes in before the first score plays.
-    rows = min(page.per_page(), len(new.rows))
-    clock.advance(scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(rows) + scorebug.INTRO_HOLD_MS + 100)
+    # The start list clears, and the first score plays as the table's first row is in.
+    clock.advance(scorebug.INTRO_CLEAR_MS + scorebug.INTRO_FADE_MS + 100)
     c.board.grab()
     assert page.scoring_now() and chips == [f"+{totals['12']}"]
     clock.advance(scorebug.STEP_GAP_MS)

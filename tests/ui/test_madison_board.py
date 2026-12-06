@@ -2159,11 +2159,18 @@ def zero_table(teams: int = 5) -> P.Standings:
     return P.Standings(header=header, sprint_count=4, rows=rows, current_sprint=1)
 
 
-def turn_ms(teams: int = 5) -> float:
-    """When the start list has cleared, the rows have come in, the hold has ended, and the first score plays."""
+def turn_ms() -> float:
+    """When the start list has cleared and the table's first row is in: the first score plays then, under the rows still coming in."""
     from madtracker.board import scorebug
 
-    return scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(teams) + scorebug.INTRO_HOLD_MS
+    return scorebug.INTRO_CLEAR_MS + scorebug.INTRO_FADE_MS
+
+
+def rows_in(teams: int = 5) -> float:
+    """When the start list has cleared and the page's ``teams`` rows have all come in."""
+    from madtracker.board import scorebug
+
+    return scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(teams)
 
 
 def test_the_first_sprint_plays_from_a_zero_table_in_its_standings_order(qtbot, drawn):
@@ -2260,12 +2267,19 @@ def test_the_first_score_turns_the_start_list_into_the_table_row_by_row(qtbot, d
     foot = math.ceil(max(r.bottom() for r, *_ in bands)) + 1
     below = QRect(0, foot, img.width(), img.height() - foot)
     assert img.copy(below) == bare(img).copy(below)
-    # The zero table holds with no chip until the turn and the hold end.
-    at = frame(w, clock, drawn, turn_ms() - 1)
+    # No chip until the first row is in. Every row has begun by then, and
+    # the lower rows are still coming in, further in the higher they stand.
+    looks.clear()
+    frame(w, clock, drawn, turn_ms() - 1)
     assert not chips and strings(drawn).count("0") == 5
-    assert {op for s, op, _dx in looks if s in at} >= {1.0}
+    seen = {s: op for s, op, _dx in looks}
+    assert seen["Okafor"] > 0.999 and seen["Okafor"] > seen["Whitfield"] > seen["Ferreira"] > 0
+    # The first chip plays while the last row is still coming in.
+    looks.clear()
     frame(w, clock, drawn, turn_ms() + 50)
     assert [s for s, *_ in chips] == ["+5"]
+    seen = {s: op for s, op, _dx in looks}
+    assert seen["Okafor"] == 1.0 and 0 < seen["Ferreira"] < 1
 
 
 def test_the_first_sprint_comes_in_in_its_standings_order_and_plays_down_the_list(
@@ -2389,7 +2403,7 @@ def test_the_tv_and_the_preview_turn_together_when_one_paints_late(qtbot):
     data = scored(zero_table(5), {"Red": 5, "Orange": 3})
     clock = ManualClock()
     boards = []
-    for _ in range(2):
+    for _ in range(3):
         w = ScoreboardWindow("Test Velodrome", "Test Event")
         qtbot.addWidget(w)
         w.resize(1920, 1080)
@@ -2399,15 +2413,75 @@ def test_the_tv_and_the_preview_turn_together_when_one_paints_late(qtbot):
         boards.append(w)
     for w in boards:
         w.set_layout("madison", data)
-    tv, preview = boards
+    tv, preview, late = boards
     # The TV paints every step; the preview first paints partway.
     for at in (100, 200, 300, 350):
         clock.advance(at - clock.now())
         if at < 350:
             tv.grab()
     assert tv.grab().toImage() == preview.grab().toImage()
+    # A board that first paints as the first chip plays under the rows
+    # still coming in draws what the TV does.
+    clock.advance(turn_ms() + 120 - clock.now())
+    assert tv.grab().toImage() == late.grab().toImage()
     clock.advance(turn_ms() + 300 - clock.now())
     assert tv.grab().toImage() == preview.grab().toImage()
+
+
+def test_a_first_penalty_waits_for_its_teams_row_to_come_in(qtbot, drawn, monkeypatch):
+    """A penalty as the race's first entry puts its team last. Its chip
+    waits for that row to be all the way in, and the play takes over from
+    the turn with the picture unchanged; the table then rests as a fresh
+    board."""
+    chips = record_chips(monkeypatch)
+    w, clock, _prev, _first = turning(qtbot)
+    data = scored(zero_table(5), {"Blue": -5}, kind="penalty")
+    next(r for r in data.rows if r.entry.team == "Blue").penalty = -5
+    w.set_layout("madison", data)
+    page = w.pages["madison"]
+    assert page._turn.release == turn_ms() + 4 * scorebug.INTRO_STAGGER_MS == rows_in(5)
+    frame(w, clock, drawn, turn_ms() + 50)
+    assert not chips and page.scoring_now()
+    # The play's first frame is the turn's last, pixel for pixel, but for
+    # the last row's own drift in that millisecond, a ten-millionth of a pixel.
+    clock.advance(rows_in(5) - 1 - clock.now())
+    last = page.grab().toImage()
+    assert not chips and page._turn is not None
+    clock.advance(1)
+    first = page.grab().toImage()
+    assert page._turn is None
+    lay = page._layout[1]
+    top = lay.rows_top + 4 * (lay.rh + lay.gap)
+    above = QRect(0, 0, first.width(), math.floor(top))
+    below = QRect(0, math.ceil(top + lay.rh), first.width(), first.height())
+    assert first.copy(above) == last.copy(above) and first.copy(below) == last.copy(below)
+    frame(w, clock, drawn, rows_in(5) + 50)
+    assert list(dict.fromkeys(s for s, *_ in chips)) == ["−5"]
+    frame(w, clock, drawn, rows_in(5) + SETTLED)
+    assert not page.scoring_now()
+    assert at_rest_as(qtbot, w, copy.deepcopy(data))
+
+
+def test_a_first_entry_with_nothing_on_the_first_page_ends_the_turn_as_its_last_row_is_in(
+    qtbot, drawn, monkeypatch
+):
+    """Twelve teams are two pages of six. A penalty as the first entry puts
+    its team on the second page, so the first page, where the table comes
+    in, has no chip to play: the turn ends as its last row is in, the page
+    dots with it, and nothing plays."""
+    chips = record_chips(monkeypatch)
+    w, clock = playing(qtbot, start_list(12), layout="pre_race")
+    data = scored(zero_table(12), {"Blue": -5}, kind="penalty")
+    next(r for r in data.rows if r.entry.team == "Blue").penalty = -5
+    w.set_layout("madison", data)
+    page = w.pages["madison"]
+    assert page._turn is not None and not page._turn.plays
+    assert page._turn.release == rows_in(6)
+    frame(w, clock, drawn, rows_in(6) - 1)
+    assert page.scoring_now()
+    frame(w, clock, drawn, rows_in(6))
+    assert not page.scoring_now() and not chips
+    assert at_rest_as(qtbot, w, copy.deepcopy(data))
 
 
 def test_a_headless_board_turns_to_the_table_at_once(qtbot, drawn, monkeypatch):

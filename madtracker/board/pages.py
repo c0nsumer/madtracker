@@ -116,9 +116,10 @@ class Turn:
     list as the board showed it (None when there was none to take).
     ``rows`` turn on ``page``, the table's page that holds the first
     play, once the start list has cleared (INTRO_CLEAR_MS). ``plays`` are the score changes that wait
-    for the turn and its hold: they join the queue at ``release``, a time
+    for the turn: they join the queue at ``release``, a time
     worked out from the turn's start and not from when a board next
     paints, so the TV and the preview start them at one moment.
+    ``joined`` is when the last of them joined the turn.
     """
 
     start: float
@@ -126,15 +127,72 @@ class Turn:
     rows: int
     page: int
     plays: list[Play] = field(default_factory=list)
+    joined: float = -math.inf
 
     @property
     def release(self) -> float:
-        rows = scorebug.intro_ms(self.rows)
-        return self.start + scorebug.INTRO_CLEAR_MS + rows + scorebug.INTRO_HOLD_MS
+        """When the plays join the queue, or the turn ends with none.
+
+        The plays start as the first row is in, under the rows still
+        coming in, so the turn and the first chip read as one motion
+        (``wait``). A play that joins later never starts before it
+        joined, so no chip starts partway. With nothing to play, the turn
+        ends as its last row is in.
+        """
+        if not self.plays:
+            return self.last_in
+        return max(self.first_in + self.wait(), self.joined)
+
+    @property
+    def first_in(self) -> float:
+        return self.start + scorebug.INTRO_CLEAR_MS + scorebug.INTRO_FADE_MS
+
+    @property
+    def last_in(self) -> float:
+        return self.start + scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(self.rows)
 
     def row_ms(self, now: float) -> float:
         """Milliseconds into the rows' turn at ``now``; negative while the start list clears."""
         return now - self.start - scorebug.INTRO_CLEAR_MS
+
+    def slots(self) -> dict[Key, int]:
+        """Each row's slot in the turn by its key, in the first play's starting order."""
+        if not self.plays:
+            return {}
+        play = self.plays[0]
+        keys = (play.at_before(i) for i in range(self.rows))
+        return {k: i for i, k in enumerate(keys) if k is not None}
+
+    def wait(self) -> float:
+        """How long the plays wait after the first row is in: the least that keeps chips off rows still coming in.
+
+        Each step's chip must start no earlier than its row is in. The
+        chips are reckoned at the earliest the queue could play them, as
+        though every play ran at RUSH, since a later entry can only
+        speed the queue up. A first score's chips normally run down
+        from the top, a step every STEP_GAP_MS against a row every
+        INTRO_STAGGER_MS, so this is 0; a step low on the page (a first
+        entry that is a penalty) waits for its row. The plays, at the
+        speed they will run, also last until the last row is in, so the
+        table never rests with a row still coming in and an entry made
+        meanwhile never chips onto one.
+        """
+        slots = self.slots()
+        fade = scorebug.INTRO_FADE_MS
+        need = 0.0
+        earliest = 0.0
+        for play in self.plays:
+            for i, step in enumerate(play.steps):
+                slot = slots.get(step.key)
+                if slot is not None:
+                    at = earliest + i * scorebug.STEP_GAP_MS / scorebug.RUSH
+                    need = max(need, slot * scorebug.INTRO_STAGGER_MS - at)
+            earliest += scorebug.duration(play) / scorebug.RUSH
+        lasts = 0.0
+        for j, play in enumerate(self.plays):
+            behind = len(self.plays) - 1 - j
+            lasts += scorebug.duration(play) / (scorebug.RUSH if behind >= 2 else 1.0)
+        return max(need, scorebug.intro_ms(self.rows) - fade - lasts)
 
 
 class Page(QWidget):
@@ -260,10 +318,15 @@ class Page(QWidget):
         p.drawImage(QPointF(0, top), strip)
 
     def turn_arriving(self, p: QPainter, k: float) -> None:
-        """Saves the painter and sets it for a row or card ``k`` into its turn; the caller restores it."""
+        """Saves the painter and sets it for a row or card ``k`` into its turn; the caller restores it.
+
+        The opacity is within the painter's own, and a row all the way in
+        leaves the painter as it was.
+        """
         p.save()
-        p.setOpacity(k)
-        p.translate(scorebug.INTRO_DRIFT * self.u * (1 - k), 0)
+        if k < 1:
+            p.setOpacity(p.opacity() * k)
+            p.translate(scorebug.INTRO_DRIFT * self.u * (1 - k), 0)
 
     # Shared row pieces -------------------------------------------------
 
@@ -2452,7 +2515,7 @@ def score_chip(
     w, h = rect.width(), rect.height()
     radius = CHIP_RADIUS * u
     p.save()
-    p.setOpacity(phase(ms, 0, CHIP_IN_MS) * (1 - ease_out(gone)))
+    p.setOpacity(p.opacity() * phase(ms, 0, CHIP_IN_MS) * (1 - ease_out(gone)))
     p.translate(c.x(), c.y() - gone * CHIP_LIFT * rh)
     p.scale(scale, scale)
     # Qt's shear moves x by its factor times y, and y runs down the
@@ -2794,8 +2857,13 @@ class StandingsPage(Page):
         # the rotation holds that look until the queue is empty. None while
         # nothing plays.
         self._held: float | None = None
-        # The turn from the start list while it plays or holds, else None.
+        # The turn from the start list until its plays join the queue, else None.
         self._turn: Turn | None = None
+        # The turn whose plays the queue has taken while its rows may still
+        # be coming in, and each row's slot in it by key: every row of a
+        # play is drawn as far in as its row of the turn is (``_row_in``).
+        self._coming: Turn | None = None
+        self._coming_slots: dict[Key, int] = {}
         # How far the Madison's places read as ordinals, 0 for "1" and 1 for
         # "1st": a decided race words its places another way, in a wider
         # column. The place column holds its look while anything plays,
@@ -2885,6 +2953,7 @@ class StandingsPage(Page):
                 if self._turn is not None:
                     # Behind the turn, in the order the entries came.
                     self._turn.plays.append(play)
+                    self._turn.joined = now
                 else:
                     self._queue.push(play, now, self._glide_left(now))
                 self._ticker.poke()
@@ -2984,6 +3053,8 @@ class StandingsPage(Page):
         self._scenes.clear()
         self._held = None
         self._turn = None
+        self._coming = None
+        self._coming_slots = {}
 
     def _rebase(self, now: float, since: float, rows: int, pages: int) -> None:
         """Keep the rotation's view, its point in that view, and its page across new paging.
@@ -3033,19 +3104,34 @@ class StandingsPage(Page):
         return len(built[0].steps) if built is not None else 0
 
     def _release(self, now: float) -> None:
-        """Once the turn and its hold end, the plays behind it join the queue at that moment."""
+        """Once the turn reaches its release, the plays behind it join the queue at that moment."""
         turn = self._turn
-        if turn is None or now < turn.release:
+        if turn is None:
+            return
+        release = turn.release
+        if now < release:
             return
         self._turn = None
         for play in turn.plays:
-            self._queue.push(play, turn.release)
-        if not turn.plays:
-            self._turn_ended = turn.release
-        if not turn.plays and self._held is not None:
+            self._queue.push(play, release)
+        if turn.plays:
+            self._coming, self._coming_slots = turn, turn.slots()
+            return
+        self._turn_ended = release
+        if self._held is not None:
             # Nothing to play: the rotation goes on from the zero table.
-            self._rotation_from = turn.release - rotation.resumed(self._held, self.per_page())
+            self._rotation_from = release - rotation.resumed(self._held, self.per_page())
             self._held = None
+
+    def _row_in(self, key: Key) -> float:
+        """How far ``key``'s row of the turn has come in, 0..1; 1 for every row once all are in."""
+        turn = self._coming
+        if turn is None or self.clock is None:
+            return 1.0
+        slot = self._coming_slots.get(key)
+        if slot is None:
+            return 1.0
+        return scorebug.intro_row(turn.row_ms(self.clock.now()), slot)
 
     def _quiet_now(self, now: float) -> bool:
         """Whether a quiet play is moving."""
@@ -3544,6 +3630,8 @@ class StandingsPage(Page):
         u = self.u
         now = self.now()
         self._settle(now)
+        if self._coming is not None and now >= self._coming.last_in:
+            self._coming, self._coming_slots = None, {}
         d = self.data
         turn = self._turn if self.clock is not None else None
         play = self._queue.playing(now) if self.clock is not None else None
@@ -3570,9 +3658,11 @@ class StandingsPage(Page):
 
         if pages > 1:
             p.save()
-            if turn is not None:
-                # The start list clears from the board whole: the table's dots come in with its last row.
-                p.setOpacity(scorebug.intro_row(turn.row_ms(now), turn.rows - 1))
+            # The start list clears from the board whole: the table's dots
+            # come in with its last row, under the first play too.
+            coming = turn if turn is not None else self._coming
+            if coming is not None:
+                p.setOpacity(scorebug.intro_row(coming.row_ms(now), coming.rows - 1))
             page_dots(p, area, pages, page, u)
             p.restore()
         self._schedule()
@@ -3625,6 +3715,7 @@ class StandingsPage(Page):
         if turn is not None:
             self.rider_turn(p, area, lay, rows, turn)
             return
+        # The headings come in with the first row, which is in before any play starts.
         self.rider_headings(p, area, lay)
         if playing is not None:
             self.rider_play(p, area, lay, bottom, *playing)
@@ -3880,6 +3971,8 @@ class StandingsPage(Page):
         The accent bar stays with the leader the stands saw until the last
         total has risen in, then fades from that row to the new leader's
         as the places turn, so it never jumps from one row to another.
+        A row still coming in from the start list is drawn as far in as
+        it is, everything on it included (``_row_in``).
         """
         rows = {row_key(r): r for r in scene.end.rows}
         steps = {s.key: s for s in play.steps}
@@ -3892,8 +3985,10 @@ class StandingsPage(Page):
             p.setClipRect(QRectF(0, lay.rows_top, self.width(), bottom - lay.rows_top))
         for k in paint_order(play):
             row = rows.get(k)
-            if row is None:
+            came = self._row_in(k)
+            if row is None or came <= 0:
                 continue
+            self.turn_arriving(p, came)
             y = lay.rows_top + frame.rows[k] * lay.rh
             shown = frame.totals.get(k, row.total)
             total = None if k in frame.chips else (row.status or total_text(shown))
@@ -3915,6 +4010,7 @@ class StandingsPage(Page):
                     p, area, lay, y, row, leader, sprint_points(row), laps, penalty, total, stripe
                 )
                 self.unveil(p, unveiled, partial(figures, 0, 0, 0, back))
+                p.restore()
                 continue
             # Only the figures that changed fade; the row itself never dims.
             pairs = [
@@ -3932,13 +4028,16 @@ class StandingsPage(Page):
             fade_figures(
                 p, frame.sides[k], pairs, figures if crossfades else partial(figures, total=None)
             )
+            p.restore()
         if clip:
             p.restore()
         x, w = area.x(), lay.cols.rank_w
         self.play_places(p, x, w, lay.rows_top, lay.rh, lay.rh, lay.place_f, play, frame, scene)
         for k, ms in frame.chips.items():
             cell = self.rider_total_cell(area, lay, lay.rows_top + frame.rows[k] * lay.rh)
+            self.turn_arriving(p, self._row_in(k))
             self.total_change(p, cell, lay.total_f, steps[k], ms, self.u)
+            p.restore()
 
     def play_places(
         self,
@@ -3973,19 +4072,23 @@ class StandingsPage(Page):
             old = scene.places.get(was)
             # A place the scene does not hold is drawn as it will stand.
             old_ink = place_ink(str(old), was in scene.leaders) if old is not None else new_ink
+            # A slot's place comes in with the row that stood in it on the turn.
+            self.turn_arriving(p, self._row_in(was))
             if old is None or old == new:
                 if new is not None:
                     ink = ink_between(old_ink, new_ink, moved)
                     self.place(p, rect, new, f, ink, worded)
+                p.restore()
                 continue
             inks = {old: old_ink, new: new_ink}
             for rank, k in shares(old, new, moved):
                 ink = inks[rank]
                 if k > 0 and rank is not None:
                     p.save()
-                    p.setOpacity(k)
+                    p.setOpacity(p.opacity() * k)
                     self.place(p, rect, rank, f, ink, worded)
                     p.restore()
+            p.restore()
 
     def team_table(
         self,
@@ -4226,7 +4329,9 @@ class StandingsPage(Page):
         The rows and their figures are the scene's: a waiting play was
         built against the play ahead, so the newest payload's totals are
         not yet the ones in view. The places stay with their slots and
-        turn to the new places as the rows slide.
+        turn to the new places as the rows slide. A row still coming in
+        from the start list is drawn as far in as it is, as on the rider
+        table (``_row_in``).
         """
         u = self.u
         pitch = lay.rh + lay.gap
@@ -4242,8 +4347,10 @@ class StandingsPage(Page):
             p.setClipRect(QRectF(0, lay.rows_top, self.width(), bottom - lay.rows_top))
         for k in paint_order(play):
             row = rows.get(k)
-            if row is None:
+            came = self._row_in(k)
+            if row is None or came <= 0:
                 continue
+            self.turn_arriving(p, came)
             y = lay.rows_top + frame.rows[k] * pitch
             i = max(0, play.slot_before(k))
             if not float(frame.rows[k]).is_integer():
@@ -4263,6 +4370,7 @@ class StandingsPage(Page):
                     p, area, lay, y, look, row, labels.get(k), row.laps, row.penalty, total
                 )
                 self.unveil(p, unveiled, partial(figures, 0, 0, back))
+                p.restore()
                 continue
             # As on the rider table: the laps and penalty crossfade as the
             # chip slams, and the row itself never dims.
@@ -4279,6 +4387,7 @@ class StandingsPage(Page):
             fade_figures(
                 p, frame.sides[k], pairs, figures if crossfades else partial(figures, total=None)
             )
+            p.restore()
         if clip:
             p.restore()
         x, w = area.x(), lay.rank_w
@@ -4288,7 +4397,9 @@ class StandingsPage(Page):
         for k, ms in frame.chips.items():
             y = lay.rows_top + frame.rows[k] * pitch
             cell = QRectF(lay.total_r - lay.total_col, y, lay.total_col, lay.rh)
+            self.turn_arriving(p, self._row_in(k))
             self.total_change(p, cell, lay.total_f, steps[k], ms, u)
+            p.restore()
 
     @staticmethod
     def unveiled(play: Play, frame: Frame, scene: Scene, k: Key, step: Step | None) -> float:
@@ -4325,10 +4436,12 @@ class StandingsPage(Page):
         """
         rh = cell.height()
         y = cell.y()
+        # Every opacity here is within the painter's own.
+        base = p.opacity()
         out = ease_out(phase(ms, 0, scorebug.OLD_OUT_MS))
         if out < 1:
             p.save()
-            p.setOpacity(1 - out)
+            p.setOpacity(base * (1 - out))
             t.text(
                 p, cell.translated(0, out * OLD_DROP * rh), total_text(step.old), f, t.TEXT, RIGHT
             )
@@ -4337,7 +4450,7 @@ class StandingsPage(Page):
         if rise > 0:
             p.save()
             p.setClipRect(cell)
-            p.setOpacity(rise)
+            p.setOpacity(base * rise)
             moved = cell.translated(0, (1 - rise) * NEW_RISE * rh)
             t.text(p, moved, total_text(step.new), f, t.TEXT, RIGHT)
             p.restore()

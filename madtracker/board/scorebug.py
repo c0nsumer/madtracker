@@ -51,12 +51,11 @@ RUSH = 2.0
 # INTRO_CLEAR_MS behind a soft edge INTRO_CLEAR_BAND units tall, and the
 # table's rows then come in on the cleared board, row by row, top to bottom,
 # as the rotation's changes move, each fading in from INTRO_DRIFT units
-# right. The zero table then holds for INTRO_HOLD_MS, so the turn and the
-# first chip read as two moves.
+# right. The first chip starts as the first row is in, while the rows
+# below it are still coming in, so the turn and the play read as one move.
 INTRO_STAGGER_MS = ROW_STAGGER_MS
 INTRO_FADE_MS = 500
 INTRO_DRIFT = 30
-INTRO_HOLD_MS = 400
 INTRO_CLEAR_MS = 300
 INTRO_CLEAR_BAND = 120
 
