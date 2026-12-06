@@ -116,7 +116,8 @@ class Turn:
     list as the board showed it (None when there was none to take).
     ``rows`` turn on ``page``, the table's page that holds the first
     play, once the start list has cleared (INTRO_CLEAR_MS). ``plays`` are the score changes that wait
-    for the turn and its hold: they join the queue at ``release``, a time
+    for the turn and its hold (``hold`` ms on the table as it came in):
+    they join the queue at ``release``, a time
     worked out from the turn's start and not from when a board next
     paints, so the TV and the preview start them at one moment.
     """
@@ -126,11 +127,12 @@ class Turn:
     rows: int
     page: int
     plays: list[Play] = field(default_factory=list)
+    hold: float = scorebug.INTRO_HOLD_MS
 
     @property
     def release(self) -> float:
         rows = scorebug.intro_ms(self.rows)
-        return self.start + scorebug.INTRO_CLEAR_MS + rows + scorebug.INTRO_HOLD_MS
+        return self.start + scorebug.INTRO_CLEAR_MS + rows + self.hold
 
     def row_ms(self, now: float) -> float:
         """Milliseconds into the rows' turn at ``now``; negative while the start list clears."""
@@ -1328,8 +1330,11 @@ class EliminationPage(Page):
         the riders still in come in, the one put out among them, as the
         page draws a field that size with nobody out yet. They come in a
         row of the page at a time, top to bottom, cards as rows are, so
-        the list follows the clear down the page. After the hold, the
-        rider moves as every later rider out does.
+        the list follows the clear down the page. The rider moves as
+        every later rider out does, as soon as the last row is in: the
+        list is the same riders the start list showed, so it needs no
+        hold to be read, and one would make the first rider out the
+        slowest of the race.
         """
         last = data.last_eliminated
         if prev.header.race_id != data.header.race_id or last is None or data.eliminated:
@@ -1346,7 +1351,7 @@ class EliminationPage(Page):
         # the move is worked out for the layout the stands will see.
         self.setGeometry(self.outgoing.geometry())
         before = Elimination(header=data.header, remaining=list(prev.roster))
-        turn = Turn(start=now, picture=picture, rows=ELIM_TURN_ROWS, page=0)
+        turn = Turn(start=now, picture=picture, rows=ELIM_TURN_ROWS, page=0, hold=0.0)
         return ElimMove(turn.release, before, elim_key(last), False, self._look(), turn=turn)
 
     @staticmethod

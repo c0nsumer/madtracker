@@ -2206,8 +2206,8 @@ def from_start_list(qtbot, n: int = 10, label: str = "bibs_names", size=(1920, 1
 
 
 def turn_end(rows: int) -> float:
-    """When the start list has cleared, ``rows`` rows of the page have come in, and the hold has ended."""
-    return scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(rows) + scorebug.INTRO_HOLD_MS
+    """When the start list has cleared and ``rows`` rows of the page have come in: the first rider out moves at once."""
+    return scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(rows)
 
 
 def test_the_first_rider_out_clears_the_start_list_then_the_whole_field_comes_in(
@@ -2216,14 +2216,14 @@ def test_the_first_rider_out_clears_the_start_list_then_the_whole_field_comes_in
     """Mid-clear, nothing of the Elimination page is drawn under the start
     list. The riders then come in a row of the page at a time, the one put
     out among them, with the count of the whole field and no red card, and
-    hold there before the move."""
+    the move starts as the last row is in."""
     marks = record_marks(monkeypatch)
     bands = record_bands(monkeypatch)
     w, clock, picture = from_start_list(qtbot)
     data = first_out(10, 6)
     w.set_layout("elimination", data)
     page = w.pages["elimination"]
-    # Ten riders are two columns of five rows; the move starts after the hold.
+    # Ten riders are two columns of five rows; the move starts as the fifth is in.
     assert page.moving_now() and page._move.start == turn_end(5)
     marks.clear()
     bands.clear()
@@ -2246,7 +2246,8 @@ def test_the_first_rider_out_clears_the_start_list_then_the_whole_field_comes_in
     bands.clear()
     seen = marks_at(w, clock, marks, turn_end(5) - 1)
     assert {name(k) for k in range(10)} <= {s for s, *_ in seen}
-    assert {op for *_s, op, _size in seen} == {1.0}
+    # A millisecond before the move, the last row's fade is all but done.
+    assert all(op > 0.999 for *_s, op, _size in seen)
     assert "10" in [s for s, *_ in seen] and "9" not in [s for s, *_ in seen]
     assert "ELIMINATED" not in [s for s, *_ in seen]
     assert len(bands) == 10 and {b["color"] for b in bands} == {None}
