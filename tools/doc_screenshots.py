@@ -14,8 +14,21 @@ system's window frame. The README's screenshot
 section, between its two marker comments, is rewritten with each
 picture, its caption, and a footnote naming the version, so a picture
 never outlives the version it claims to show.
+
+To refresh the pictures and leave the README as it is:
+
+    python tools/doc_screenshots.py --images-only
+
+The README's screenshot section and its footnote are then not touched,
+so captions edited there by hand stay as written.
+
+The board draws at rest headless, so one picture steps its motion by
+hand: the Madison's second sprint is caught partway through its play,
+with the first team's points landed on its total and the others' chips
+still on the way.
 """
 
+import argparse
 import os
 import re
 import shutil
@@ -56,6 +69,14 @@ SMALL = (
         "scoreboard-elimination.png",
         "The scoreboard as a rider is eliminated",
         "The scoreboard during an Elimination, as the fourth rider is eliminated.",
+        400,
+    ),
+    (
+        "board_sprint.png",
+        "scoreboard-sprint-result.png",
+        "The scoreboard as a sprint's points land on the totals",
+        "The scoreboard partway through the Madison's second sprint, its points dropping"
+        " onto the teams' totals.",
         400,
     ),
     (
@@ -102,6 +123,9 @@ SMALL = (
     ),
 )
 SHOTS = PRIMARY + SMALL
+# Milliseconds into the Madison sprint's play at which its picture is taken:
+# later, the next chip lifts away and an old total slides out under the new.
+SPRINT_FRAME_MS = 1150
 
 
 def _figure(name: str, alt: str, width: int) -> str:
@@ -137,6 +161,7 @@ def render_shots(app, out: Path) -> None:
     from PySide6.QtCore import QSettings
 
     from madtracker.app import AppController
+    from madtracker.board.motion import ManualClock
     from madtracker.control import demo
     from madtracker.control.formats import TEAM_COLORS
     from madtracker.ui import mockup
@@ -216,7 +241,17 @@ def render_shots(app, out: Path) -> None:
         click("Blue", "Red", "Yellow", "Night Shift")
         c.record_sprint()
         click("Red", "Lakeport Lightning", "Blue", "Night Shift")
+        # The second sprint's play, stepped by hand: its chips start STEP_GAP_MS
+        # apart and each lands at SWAP_AT_MS (madtracker.board.scorebug), so at
+        # SPRINT_FRAME_MS the first team's total has landed, three chips are
+        # still on their rows, and the rows have not yet reordered.
+        clock = ManualClock()
+        c.board.set_clock(clock)
         c.record_sprint()
+        clock.advance(SPRINT_FRAME_MS)
+        mockup._grab(c.board, mockup.BOARD_SIZE, out / "board_sprint.png")
+        # The pictures that follow are at rest.
+        c.board.set_clock(None)
         c.rider_action(c.live.roster.resolve("Red"), "lap_gained")
         click("Lakeport Lightning", "Blue")
         mockup._grab(c.main, mockup.WINDOW_SIZE, out / "window_madison.png")
@@ -318,6 +353,13 @@ def pdf_pages(c, out: Path) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Refresh the README's screenshots.")
+    parser.add_argument(
+        "--images-only",
+        action="store_true",
+        help="write the pictures and leave README.md as it is",
+    )
+    args = parser.parse_args()
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     sys.path.insert(0, str(ROOT))
     from PIL import Image
@@ -328,11 +370,11 @@ def main() -> int:
 
     text = README.read_text(encoding="utf-8")
     pattern = re.compile(re.escape(START) + r".*?" + re.escape(END), re.S)
-    if not pattern.search(text):
+    if not args.images_only and not pattern.search(text):
         print(f"README.md has no {START} ... {END} section", file=sys.stderr)
         return 1
 
-    app = QApplication(sys.argv)
+    app = QApplication(sys.argv[:1])
     apply_look(app)
     IMAGES.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="madtracker-shots-") as tmp:
@@ -345,6 +387,9 @@ def main() -> int:
             im.save(IMAGES / name, optimize=True)
             print(IMAGES / name)
 
+    if args.images_only:
+        print(f"README.md left as it is; pictures of {__version__}")
+        return 0
     README.write_text(pattern.sub(lambda _m: section(__version__), text), encoding="utf-8")
     print(f"README.md: screenshots of {__version__}")
     return 0
