@@ -358,6 +358,7 @@ class BoardCanvas(QWidget):
         # re-places the window on the TV. Layouts keep updating behind the
         # logo, so a flip to live shows the current race at once.
         live = QWidget(self)
+        self._live_face = live
         lay = QVBoxLayout(live)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -415,6 +416,7 @@ class BoardCanvas(QWidget):
             raise ValueError(f"unknown scoreboard layout {name!r}; expected one of {sorted(PAGES)}")
         payload = coerce(LAYOUT_PAYLOADS[name], data)
         page = self.pages[name]
+        self._fit_pages()
         if isinstance(page, EliminationPage):
             self._notice_eliminations(page, payload)
         elif name == "pre_race":
@@ -568,6 +570,28 @@ class BoardCanvas(QWidget):
         self.top_bar.setFixedHeight(round(TOP_BAR_HEIGHT * u))
         for page in self.pages.values():
             page.u = u
+
+    def _fit_pages(self) -> None:
+        """Give the faces and every page the size the canvas shows them at, shown or not.
+
+        Qt lays out only what is shown: a canvas hidden or on the logo,
+        or a page not yet turned to, keeps a stale size until it shows.
+        A page takes what a move needs when the entry arrives (the start
+        list's picture, the Elimination's look), and a canvas shown late
+        must show the frame one shown all along does. The sizes are the
+        ones the layouts give once shown, so the two never disagree.
+        """
+        self._apply_scale()
+        w, h = self.width(), self.height()
+        bar = self.top_bar.height()
+        whole = QRect(0, 0, w, h)
+        self.faces.setGeometry(whole)
+        self._live_face.setGeometry(whole)
+        self.logo_page.setGeometry(whole)
+        self.top_bar.setGeometry(QRect(0, 0, w, bar))
+        self.stack.setGeometry(QRect(0, bar, w, h - bar))
+        for page in self.pages.values():
+            page.setGeometry(QRect(0, 0, w, h - bar))
 
     def resizeEvent(self, event) -> None:
         self._apply_scale()

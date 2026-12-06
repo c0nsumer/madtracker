@@ -1195,15 +1195,25 @@ class EliminationPage(Page):
     list clears (``_first_out``); every other change shows at once.
     """
 
-    fresh = True
-
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._ticker = Ticker(self, self._busy)
         self._move: ElimMove | None = None
-        # Whether the last-out card on screen was drawn fresh: the window
-        # sets ``fresh`` for the next payload before the page sees it.
+        self._fresh = True
+        # Whether the last-out card on screen is the fresh one: the window
+        # sets ``fresh`` for the next payload before the page sees it. Kept
+        # from the flag and not from a paint, so a board hidden while the
+        # card settles moves from the card one shown all along does.
         self._shown_fresh = False
+
+    @property
+    def fresh(self) -> bool:
+        return self._fresh
+
+    @fresh.setter
+    def fresh(self, value: bool) -> None:
+        self._shown_fresh = self._fresh
+        self._fresh = value
 
     def now(self) -> float:
         return self.clock.now() if self.clock is not None else 0.0
@@ -1321,16 +1331,19 @@ class EliminationPage(Page):
         ms = self.clock.now() - self._move.start if self.moving_now() else None
         if ms is not None and ms < 0:
             self._paint_turn(p, grid, side, top)
-            self._shown_fresh = self.fresh
+            # A page shown partway through the turn picks up its frames from here.
+            self._ticker.poke()
             return
         self.section_label(p, grid.x(), grid.y(), "Still racing")
         if ms is not None:
             self._paint_move(p, grid, side, top, ms)
+            # A page shown partway through the move picks up its frames
+            # from here: the ticker stood idle while nothing could see it.
+            self._ticker.poke()
         else:
             for cell in self._cells(d.remaining, grid, top)[1]:
                 self._draw_cell(p, cell)
             self._side(p, side, len(d.remaining))
-        self._shown_fresh = self.fresh
 
     def _draw_cell(self, p: QPainter, cell: Cell) -> None:
         if cell.band:

@@ -4112,6 +4112,43 @@ def test_a_madison_sprint_plays_on_the_board_and_undo_stops_it(make_app, tmp_pat
     assert not page.scoring_now() and not chips
 
 
+def test_a_sprint_recorded_while_the_board_is_off_has_played_when_it_comes_back(
+    make_app, tmp_path, monkeypatch
+):
+    """Scoreboard > None, Record Sprint on the Madison, and the play keeps
+    time unseen: the board picked again shows the table at rest."""
+    from madtracker.board import pages
+    from madtracker.board.motion import FRAME_MS, ManualClock
+
+    chips: list[str] = []
+    chip = pages.score_chip
+    monkeypatch.setattr(
+        pages,
+        "score_chip",
+        lambda p, rect, s, *a, **k: chips.append(s) or chip(p, rect, s, *a, **k),
+    )
+    c = make_app(demo=True, data_dir=tmp_path / "data")
+    c.main.show()
+    c.place_board()
+    c.set_board_live(True)
+    c.select_race(c.races[3].race_id)
+    clock = ManualClock()
+    c.board.set_clock(clock)
+    c.show_board(False)
+    _play_in_app(c, [("click", "Blue"), ("click", "Red"), ("record", None)])
+    page = c.board.pages["madison"]
+    assert c.board.layout_name() == "madison"
+    clock.advance(20_000)
+    c.show_board(True)
+    QApplication.processEvents()
+    c.board.grab()
+    assert c.board.isVisible() and not chips
+    assert not page.scoring_now() and not page.moving_now()
+    # Its frames stop at the next tick, with nothing left to move.
+    QTest.qWait(3 * FRAME_MS)
+    assert not page._ticker._timer.isActive()
+
+
 def test_a_points_race_sprint_plays_on_the_board_and_undo_stops_it(make_app, tmp_path, monkeypatch):
     """Record Sprint on the demo's Points Race: the start list clears and
     the table comes in, then plays each rider's points on their total,

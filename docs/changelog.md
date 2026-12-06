@@ -46,6 +46,7 @@ entry names the version shown in About.
 - On a scoreboard table longer than one page, each sprint, lap, or penalty plays on the page that holds most of the riders or teams who scored, turning to it if needed. A row that moves to another page slides up or down toward its new place, off the top or off the bottom.
 - When a rider or team is marked Did Not Finish, Disqualify, or Withdrawn during a race (or one is undone), the scoreboard table keeps its row and type sizes. The riders or teams still racing fill the pages at the same size.
 - Fixed **Mark Final** or **Reopen** clicked while the final sprint plays on the scoreboard cutting the play short. The status changes at once, and every rider's or team's points still play.
+- A scoreboard that is off or showing the logo keeps its motion in time with the preview. Shown again, it shows where the motion stands, so a play that ended while it was out of sight is at rest, and an Elimination's move partway through goes on from where it is.
 
 ## 1.1.5 (2026-Oct-30)
 

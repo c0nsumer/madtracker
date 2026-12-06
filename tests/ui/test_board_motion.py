@@ -191,3 +191,165 @@ def test_the_mockups_draw_every_board_with_no_clock(qtbot, tmp_path, monkeypatch
             dispose_app(c)
     assert any(name == "board_madison.png" for name, *_ in clocks)
     assert all(board is None and preview is None for _name, board, preview in clocks)
+
+
+# A board hidden while it moves -------------------------------------------------
+#
+# The motion keeps time while a board cannot be seen: shown again, it
+# shows the frame the clock is on. Each case is a board shown all along
+# and one kept out of sight, fed the same payloads on one clock.
+
+
+def _hidden_cases(name: str) -> list:
+    """The payloads of case ``name``: what the board stands on, then the change."""
+    from ui import test_madison_board as mad
+    from ui import test_rider_board as rid
+
+    if name == "madison_first":
+        first = mad.scored(mad.zero_table(5), {"Red": 5, "Orange": 3})
+        return [("pre_race", mad.start_list(5)), ("madison", first)]
+    if name in ("madison_later", "madison_undo", "madison_rotating"):
+        prev = mad.standings(5)
+        prev.rows[1].total = 12
+        data = mad.scored(prev, {"Red": 5, "Orange": 3}, status="After Sprint 3 of 4")
+        if name == "madison_undo":
+            return [("madison", prev), ("madison", data), ("madison", prev)]
+        return [("madison", prev), ("madison", data)]
+    if name == "points_first":
+        first = rid.scored(rid.zero_table(9), {4: 5, 2: 3})
+        return [("pre_race", rid.start_list(9)), ("sprint_points", first)]
+    if name == "points_later":
+        prev = rid.table(9)
+        return [("sprint_points", prev), ("sprint_points", rid.scored(prev, {4: 9, 6: 3}))]
+    # An Elimination whose last rider out was just called, then the next.
+    start = rid.elimination(10, out_before=1)
+    called = rid.put_out(start, 3)
+    return [
+        ("elimination", start),
+        ("elimination", called),
+        ("elimination", rid.put_out(called, 6)),
+    ]
+
+
+def _boards(qtbot, clock, n: int = 2):
+    from madtracker.board.window import ScoreboardWindow
+
+    out = []
+    for _ in range(n):
+        w = ScoreboardWindow("Test Velodrome", "Test Event")
+        qtbot.addWidget(w)
+        w.resize(960, 540)
+        w.set_clock(clock)
+        out.append(w)
+    return out
+
+
+def _out_of_sight(board, how: str) -> None:
+    if how == "hidden":
+        board.hide()
+    else:
+        board.set_live(False)
+
+
+def _back(board, how: str) -> None:
+    if how in ("hidden", "never_shown"):
+        board.show()
+    else:
+        board.set_live(True)
+
+
+HIDDEN_CASES = [
+    "madison_first",
+    "madison_later",
+    "madison_undo",
+    "points_first",
+    "points_later",
+    "elimination",
+    # The Madison table's names-and-color rotation switched on.
+    "madison_rotating",
+]
+
+
+@pytest.mark.parametrize("case", HIDDEN_CASES)
+@pytest.mark.parametrize(
+    "how, back_at",
+    [
+        # Scoreboard > None, then a display picked again.
+        ("hidden", 150),
+        ("hidden", 9000),
+        # The logo face over the live pages, then Live.
+        ("logo", 150),
+        ("logo", 9000),
+        # On the logo since the board opened, so the live pages have never shown.
+        ("logo_from_launch", 150),
+        # A board never shown until partway through the move.
+        ("never_shown", 150),
+    ],
+)
+def test_a_board_shown_late_shows_the_frame_of_one_shown_all_along(
+    qtbot, monkeypatch, case, how, back_at
+):
+    """Mid-turn or mid-lift, mid-chip, mid-reorder, and after the end."""
+    from PySide6.QtWidgets import QApplication
+
+    from madtracker.board import pages
+
+    monkeypatch.setattr(pages, "MADISON_ROTATES", case == "madison_rotating")
+    clock = motion.ManualClock()
+    seen, late = _boards(qtbot, clock)
+    seen.show()
+    if how == "logo_from_launch":
+        late.set_live(False)
+    if how != "never_shown":
+        late.show()
+    *before, change = _hidden_cases(case)
+    for layout, data in before:
+        for w in (seen, late):
+            w.set_layout(layout, data)
+        clock.advance(10_000)
+        QApplication.processEvents()
+        for w in (seen, late):
+            w.grab()
+    if how in ("hidden", "logo"):
+        _out_of_sight(late, how)
+    # A card called fresh settles while the late board is out of sight, as
+    # the canvas's highlight timer settles it.
+    for w in (seen, late):
+        w._settle_elimination()
+    seen.grab()
+    start = clock.now()
+    for w in (seen, late):
+        w.set_layout(*change)
+    for at in range(0, min(back_at, 3000), 100):
+        clock.advance(start + at - clock.now())
+        seen.grab()
+    clock.advance(start + back_at - clock.now())
+    _back(late, how)
+    QApplication.processEvents()
+    apart = []
+    for at in (back_at, back_at + 250, back_at + 750, back_at + 1450, back_at + 2450, 20_000):
+        clock.advance(start + at - clock.now())
+        if seen.grab().toImage() != late.grab().toImage():
+            apart.append(at)
+    assert not apart
+
+
+@pytest.mark.parametrize("case", ["madison_later", "elimination"])
+def test_a_board_shown_partway_through_a_move_runs_its_frames_on(qtbot, case):
+    """The ticker idles while nothing can see the board, and takes up the frames once it shows."""
+    clock = motion.ManualClock()
+    (board,) = _boards(qtbot, clock, 1)
+    board.show()
+    *before, change = _hidden_cases(case)
+    for layout, data in before:
+        board.set_layout(layout, data)
+        clock.advance(10_000)
+        board.grab()
+    board.hide()
+    board.set_layout(*change)
+    page = board.pages[change[0]]
+    ticker = page._ticker._timer
+    qtbot.waitUntil(lambda: not ticker.isActive(), timeout=1000)
+    clock.advance(150)
+    board.show()
+    qtbot.waitUntil(ticker.isActive, timeout=1000)
