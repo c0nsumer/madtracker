@@ -116,8 +116,7 @@ class Turn:
     list as the board showed it (None when there was none to take).
     ``rows`` turn on ``page``, the table's page that holds the first
     play, once the start list has cleared (INTRO_CLEAR_MS). ``plays`` are the score changes that wait
-    for the turn and its hold (``hold`` ms on the table as it came in):
-    they join the queue at ``release``, a time
+    for the turn and its hold: they join the queue at ``release``, a time
     worked out from the turn's start and not from when a board next
     paints, so the TV and the preview start them at one moment.
     """
@@ -127,12 +126,11 @@ class Turn:
     rows: int
     page: int
     plays: list[Play] = field(default_factory=list)
-    hold: float = scorebug.INTRO_HOLD_MS
 
     @property
     def release(self) -> float:
         rows = scorebug.intro_ms(self.rows)
-        return self.start + scorebug.INTRO_CLEAR_MS + rows + self.hold
+        return self.start + scorebug.INTRO_CLEAR_MS + rows + scorebug.INTRO_HOLD_MS
 
     def row_ms(self, now: float) -> float:
         """Milliseconds into the rows' turn at ``now``; negative while the start list clears."""
@@ -1233,8 +1231,10 @@ class ElimMove:
     # frame, so a frame measures nothing.
     layout: tuple | None = None
     # The turn from the start list that comes before the race's first
-    # rider out moves; the move starts as the turn's hold ends.
+    # rider out moves; the move starts as the turn's first row is in.
     turn: Turn | None = None
+    # Each rider's row of the page in the turn, as a share of its span.
+    turn_rows: dict | None = None
 
 
 class EliminationPage(Page):
@@ -1331,10 +1331,10 @@ class EliminationPage(Page):
         page draws a field that size with nobody out yet. They come in a
         row of the page at a time, top to bottom, cards as rows are, so
         the list follows the clear down the page. The rider moves as
-        every later rider out does, as soon as the last row is in: the
-        list is the same riders the start list showed, so it needs no
-        hold to be read, and one would make the first rider out the
-        slowest of the race.
+        every later rider out does, starting as soon as the first row
+        is in, while the rows below it are still coming in, so the turn
+        and the move read as one motion: the list is the same riders the
+        start list showed, and needs no hold to be read.
         """
         last = data.last_eliminated
         if prev.header.race_id != data.header.race_id or last is None or data.eliminated:
@@ -1351,8 +1351,9 @@ class EliminationPage(Page):
         # the move is worked out for the layout the stands will see.
         self.setGeometry(self.outgoing.geometry())
         before = Elimination(header=data.header, remaining=list(prev.roster))
-        turn = Turn(start=now, picture=picture, rows=ELIM_TURN_ROWS, page=0, hold=0.0)
-        return ElimMove(turn.release, before, elim_key(last), False, self._look(), turn=turn)
+        turn = Turn(start=now, picture=picture, rows=ELIM_TURN_ROWS, page=0)
+        start = now + scorebug.INTRO_CLEAR_MS + scorebug.INTRO_FADE_MS
+        return ElimMove(start, before, elim_key(last), False, self._look(), turn=turn)
 
     @staticmethod
     def _cell_rows(cells: list[Cell]) -> list[int]:
@@ -1406,9 +1407,34 @@ class EliminationPage(Page):
             self._side(p, side, len(d.remaining))
 
     def _draw_cell(self, p: QPainter, cell: Cell) -> None:
+        # A cell whose row of the turn is still coming in is drawn that
+        # far in wherever the move has it, so the move can start under
+        # the turn with no rider jumping to full strength.
+        k = self._arrived(cell.key)
+        if k <= 0:
+            return
+        p.save()
+        self._arriving(p, k)
         if cell.band:
             team_rows.paint_band(p, cell.rect, None, self.u)
         cell.content(p)
+        p.restore()
+
+    def _arriving(self, p: QPainter, k: float) -> None:
+        """Set the painter for a rider ``k`` into the turn, within the opacity it has."""
+        if k < 1:
+            p.setOpacity(p.opacity() * k)
+            p.translate(scorebug.INTRO_DRIFT * self.u * (1 - k), 0)
+
+    def _arrived(self, key: tuple) -> float:
+        """How far the rider's row has come in on the turn from the start list, 0..1; 1 with no turn."""
+        m = self._move
+        if m is None or m.turn is None or m.turn_rows is None or self.clock is None:
+            return 1.0
+        row = m.turn_rows.get(key)
+        if row is None:
+            return 1.0
+        return scorebug.intro_row(m.turn.row_ms(self.clock.now()), row)
 
     def _cells(self, entries: list[Entry], grid: QRectF, top: float) -> tuple[tuple, list[Cell]]:
         """The riders still in as cells, and the layout's shape.
@@ -1851,7 +1877,10 @@ class EliminationPage(Page):
             self._out_card(p, card, d.last_eliminated, self.fresh)
             p.restore()
         else:
+            p.save()
+            self._arriving(p, self._arrived(going.key))
             self._travel(p, going, card, d.last_eliminated, to_look, lift, k)
+            p.restore()
 
     def _close_gap(
         self,
@@ -1908,6 +1937,12 @@ class EliminationPage(Page):
                 self._card_look(card, d.last_eliminated),
                 plan,
             )
+            if m.turn is not None:
+                rows = self._cell_rows(old)
+                # Rows past ELIM_TURN_ROWS come in closer together, so the
+                # last starts when the span's last would on every canvas.
+                spread = min(1.0, (m.turn.rows - 1) / max(1, max(rows, default=0)))
+                m.turn_rows = {c.key: row * spread for c, row in zip(old, rows, strict=True)}
         return m.layout
 
     @staticmethod
@@ -2008,16 +2043,8 @@ class EliminationPage(Page):
             self.section_label(p, grid.x(), grid.y(), "Still racing")
             self._count(p, side, side.y(), len(m.before.remaining))
             p.restore()
-        rows = self._cell_rows(cells)
-        # Rows past ELIM_TURN_ROWS come in closer together, so the last
-        # starts when the span's last would on every canvas.
-        spread = min(1.0, (turn.rows - 1) / max(1, max(rows, default=0)))
-        for cell, row in zip(cells, rows, strict=True):
-            k = scorebug.intro_row(row_ms, row * spread)
-            if k > 0:
-                self.turn_arriving(p, k)
-                self._draw_cell(p, cell)
-                p.restore()
+        for cell in cells:
+            self._draw_cell(p, cell)
 
     def _earlier_move(
         self,
@@ -2076,6 +2103,9 @@ class EliminationPage(Page):
         scaled about it, crossfading over the travel's middle.
         """
         u = self.u
+        # Every opacity here is within the painter's own, so a rider still
+        # coming in on the turn travels at that strength.
+        base = p.opacity()
         air = ELIM_PLATE_AIR * u
         start = cell.rect if cell.band else cell.rect.adjusted(-air, -air, air, air)
         if k <= 0:
@@ -2083,7 +2113,7 @@ class EliminationPage(Page):
             if cell.band:
                 team_rows.paint_band(p, cell.rect, None, u)
             p.save()
-            p.setOpacity(lift)
+            p.setOpacity(base * lift)
             self._wash(p, start)
             p.restore()
             cell.content(p)
@@ -2091,9 +2121,9 @@ class EliminationPage(Page):
         rect = lerp_rect(start, card, k)
         p.save()
         if not cell.band:
-            p.setOpacity(k)
+            p.setOpacity(base * k)
         team_rows.paint_band(p, rect, None, u)
-        p.setOpacity(k)
+        p.setOpacity(base * k)
         team_rows.paint_band(
             p,
             rect,
@@ -2103,7 +2133,7 @@ class EliminationPage(Page):
             texture=self.texture,
             dpr=self.devicePixelRatioF(),
         )
-        p.setOpacity(1.0 if self.fresh else 1 - k)
+        p.setOpacity(base * (1.0 if self.fresh else 1 - k))
         self._wash(p, rect)
         p.restore()
 
@@ -2121,7 +2151,7 @@ class EliminationPage(Page):
             if opacity <= 0 or at_size <= 0:
                 continue
             p.save()
-            p.setOpacity(opacity)
+            p.setOpacity(base * opacity)
             p.translate(anchor)
             p.scale(size / at_size, size / at_size)
             p.translate(-at.x(), -at.y())

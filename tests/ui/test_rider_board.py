@@ -2206,8 +2206,8 @@ def from_start_list(qtbot, n: int = 10, label: str = "bibs_names", size=(1920, 1
 
 
 def turn_end(rows: int) -> float:
-    """When the start list has cleared and ``rows`` rows of the page have come in: the first rider out moves at once."""
-    return scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(rows)
+    """When the start list has cleared and the page's first row has come in: the first rider out moves then, whatever ``rows`` the page holds."""
+    return scorebug.INTRO_CLEAR_MS + scorebug.INTRO_FADE_MS
 
 
 def test_the_first_rider_out_clears_the_start_list_then_the_whole_field_comes_in(
@@ -2216,14 +2216,14 @@ def test_the_first_rider_out_clears_the_start_list_then_the_whole_field_comes_in
     """Mid-clear, nothing of the Elimination page is drawn under the start
     list. The riders then come in a row of the page at a time, the one put
     out among them, with the count of the whole field and no red card, and
-    the move starts as the last row is in."""
+    the move starts as the first row is in, under the rows still coming."""
     marks = record_marks(monkeypatch)
     bands = record_bands(monkeypatch)
     w, clock, picture = from_start_list(qtbot)
     data = first_out(10, 6)
     w.set_layout("elimination", data)
     page = w.pages["elimination"]
-    # Ten riders are two columns of five rows; the move starts as the fifth is in.
+    # Ten riders are two columns of five rows; the move starts as the first is in.
     assert page.moving_now() and page._move.start == turn_end(5)
     marks.clear()
     bands.clear()
@@ -2241,13 +2241,14 @@ def test_the_first_rider_out_clears_the_start_list_then_the_whole_field_comes_in
     seen = marks_at(w, clock, marks, scorebug.INTRO_CLEAR_MS + 2 * scorebug.INTRO_STAGGER_MS + 40)
     shown = {s: op for s, _r, op, _size in seen}
     assert shown[name(0)] > shown[name(2)] > 0 and name(4) not in shown
-    # Before the move, every rider is in at full strength, the one put out
-    # too, the count is the whole field, and nothing is in the out color.
+    # Before the move, the first row is in at full strength and every row
+    # below it has begun, the one put out too, further in the higher it
+    # stands; the count is the whole field, and nothing is in the out color.
     bands.clear()
     seen = marks_at(w, clock, marks, turn_end(5) - 1)
     assert {name(k) for k in range(10)} <= {s for s, *_ in seen}
-    # A millisecond before the move, the last row's fade is all but done.
-    assert all(op > 0.999 for *_s, op, _size in seen)
+    shown = {s: op for s, _r, op, _size in seen}
+    assert shown[name(0)] > 0.999 and shown[name(0)] > shown[name(2)] > shown[name(4)] > 0
     assert "10" in [s for s, *_ in seen] and "9" not in [s for s, *_ in seen]
     assert "ELIMINATED" not in [s for s, *_ in seen]
     assert len(bands) == 10 and {b["color"] for b in bands} == {None}
@@ -2265,7 +2266,11 @@ def test_the_first_rider_out_then_travels_to_the_red_card(qtbot, monkeypatch, la
     w.set_layout("elimination", data)
     page = w.pages["elimination"]
     start = page._move.start
-    cell, cell_size = mark(marks_at(w, clock, marks, start - 1), look)
+    # The rider's row is still coming in as the move starts, so its one
+    # mark is not yet at full strength.
+    ((cell, cell_size),) = [
+        (r, size) for s, r, _op, size in marks_at(w, clock, marks, start - 1) if s == look
+    ]
     mid_ms = start + pages.ELIM_LIFT_MS + scorebug.REORDER_MS * 0.2
     mid = [(r, size) for s, r, op, size in marks_at(w, clock, marks, mid_ms) if s == look and op]
     seen = marks_at(w, clock, marks, start + rest_ms())
