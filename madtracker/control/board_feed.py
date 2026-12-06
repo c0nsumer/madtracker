@@ -12,7 +12,8 @@ layout, without comment: a DNF may be an injury and a DQ a protest still
 being argued, and neither is the TV's to announce. An Elimination DNF
 keeps the place USAC 2E4 gives, so the result page lists it there with
 nothing beside the name. The result table and the printed sheet keep the
-row with its code.
+row with its code. A standings table is still sized for a row that left
+after the start (``off_track``), so the rows left keep their size.
 """
 
 from madtracker.board import payloads as P
@@ -153,6 +154,23 @@ def _off_track(view: RaceView) -> set[int]:
     return {r.entrant_id for r in view.standings.rows if r.withdrawn}
 
 
+def _left_after_start(view: RaceView) -> set[int]:
+    """Entrants given a status once the race was under way.
+
+    The table is sized for the field that started, so one leaving never
+    steps the rows up or down. A DNS before the start is a rider the
+    start list already dropped, so the table is not sized for it.
+    """
+    started = False
+    before: set[int] = set()
+    for action in view.actions:
+        if not started and isinstance(action, Status) and action.status == "DNS":
+            before.add(action.entrant_id)
+        elif starts_race(action):
+            started = True
+    return _statused(view) - before
+
+
 def pre_race(view: RaceView) -> P.PreRace:
     # A DNS before the start leaves the start list on the TV in silence,
     # and a rider withdrawn from a race placed at the line leaves it too.
@@ -201,10 +219,11 @@ def standings(view: RaceView, *, before: tuple[Action, ...] | None = None) -> P.
         # Results stand on the sprints ridden (USAC 2M6, 2N5): no empty columns for the rest.
         columns = max(run, default=0)
     off = _off_track(view)
+    left = _left_after_start(view)
     rows = []
     off_track = []
     for i, r in enumerate(st.rows):
-        if r.status:
+        if r.status and r.entrant_id not in left:
             continue
         sprints: list[int | None] = []
         for j in range(columns):
@@ -212,7 +231,9 @@ def standings(view: RaceView, *, before: tuple[Action, ...] | None = None) -> P.
                 sprints.append(r.sprint_points[j] if j < len(r.sprint_points) else 0)
             else:
                 sprints.append(None)
-        (off_track if r.entrant_id in off else rows).append(
+        # A row that left keeps its place in the sizing as a row off the
+        # track, without its status: the board never says why a row left.
+        (off_track if r.entrant_id in off or r.status else rows).append(
             P.StandingRow(
                 rank=_rank(r, i),
                 entry=_entry_for(view, r.entrant_id),
@@ -221,7 +242,6 @@ def standings(view: RaceView, *, before: tuple[Action, ...] | None = None) -> P.
                 lap_points=int(r.lap_points),
                 penalty=int(r.adjust_points),
                 total=int(r.total_points),
-                status=r.status or "",
             )
         )
     return P.Standings(

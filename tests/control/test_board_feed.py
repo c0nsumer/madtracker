@@ -272,6 +272,32 @@ def test_standings_drop_a_dnf_and_a_dq(store, make_race, event, house):
     assert all(r.status == "" for r in payload.rows)
 
 
+def test_standings_size_for_the_field_that_started(store, make_race, event, house):
+    """A rider given a status after the start leaves the rows but is
+    counted off the track, without the status, so the table keeps the
+    size the field started with, running and decided. A DNS before the
+    start left with the start list, so the table is not sized for it."""
+    ids = ids_of(event)
+    s = live(store, make_race, "points", [7, 12, 33, 19, 3], house.points(2))
+    assert s.act(ids[3], "dns").ok
+    sprint(s, ids, 12, 7)
+    assert s.act(ids[33], "dnf").ok and s.act(ids[19], "dq").ok
+    layout, payload = bf.board_for(s.view())
+    assert layout == "sprint_points"
+    assert bibs_on(payload) == ["12", "7"]
+    assert sorted(r.entry.bibs[0] for r in payload.off_track) == ["19", "33"]
+    assert all(r.status == "" for r in payload.off_track)
+    assert "DNF" not in repr(payload) and "DQ" not in repr(payload)
+    assert s.undo().ok
+    _, payload = bf.board_for(s.view())
+    assert bibs_on(payload) == ["12", "7", "19"]
+    assert [r.entry.bibs[0] for r in payload.off_track] == ["33"]
+    clicks(s, ids, 12, 7, 19)
+    assert s.state == "provisional"
+    _, payload = bf.board_for(s.view())
+    assert [r.entry.bibs[0] for r in payload.off_track] == ["33"]
+
+
 def test_win_and_out_recap_drops_a_dnf(store, make_race, event):
     ids = ids_of(event)
     s = live(store, make_race, "win_and_out", [7, 12, 33, 9], R.win_and_out_rules(places=2))

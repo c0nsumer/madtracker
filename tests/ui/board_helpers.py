@@ -64,3 +64,46 @@ def faintest(marks, keep=lambda s, rect: True) -> dict[str, float]:
         if keep(s, rect):
             seen[s] = min(op, seen.get(s, op))
     return seen
+
+
+# Invented surnames for a field built in a store, distinct so no two riders share one.
+SURNAMES = [
+    "Ardwell", "Brisko", "Calloway", "Denholm", "Eskett", "Farrow", "Grint", "Holloway",
+    "Ilsley", "Jarrow", "Kestrel", "Lindqvist", "Marrow", "Nettleby", "Orrick", "Pelham",
+    "Quarry", "Rendt", "Sorvik", "Tamsk", "Ulbrin", "Vesk", "Wrenfold", "Yarrow",
+]  # fmt: skip
+
+
+def live_field(tmp_path, n: int, teams: bool, sprints: int = 4):
+    """A Madison of ``n`` teams, or a Points Race of ``n`` riders, in a new store.
+
+    Returns the store, the race's ``LiveRace``, and its entrant ids in
+    start order. The caller closes the store.
+    """
+    from madtracker.control import formats
+    from madtracker.control.race import LiveRace
+    from madtracker.scoring import rules as R
+    from madtracker.store.store import Store
+
+    store = Store.open(tmp_path / f"field{n}.sqlite")
+    event = store.add_event("Test Race Night", "2026-10-10")
+    riders = []
+    for i in range(2 * n if teams else n):
+        rider = store.add_rider(
+            f"Rider{i}", f"{SURNAMES[i % len(SURNAMES)]}{i // len(SURNAMES) or ''}"
+        )
+        store.add_entry(event.event_id, rider.rider_id, 10 + i)
+        riders.append(rider.rider_id)
+    unit = "team" if teams else "rider"
+    rules = R.SprintPointsRules(sprint_count=sprints, lap_gained_points=20, scored_unit=unit)
+    fmt = "madison" if teams else "points"
+    race = store.add_race(event.event_id, "Test Race", fmt, rules=rules.to_dict())
+    for rid in riders:
+        store.add_race_entry(race.race_id, rid)
+    if teams:
+        for k, color in enumerate(list(formats.TEAM_COLORS)[:n]):
+            team = store.add_team(race.race_id, color, color=color)
+            for rid in riders[2 * k : 2 * k + 2]:
+                store.add_team_member(team.team_id, rid)
+    s = LiveRace(store, race.race_id)
+    return store, s, list(s.roster.ids)

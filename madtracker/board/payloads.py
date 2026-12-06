@@ -132,9 +132,10 @@ class Standings:
     # which column just changed.
     current_sprint: int | None = None
     scored: Scored | None = None
-    # The withdrawn while the race runs: not drawn, since they are off the
-    # track, but they come back at their places on the result, so the page
-    # is sized as though their rows stood and never steps down for them.
+    # Rows not drawn, sized for as though they stood, so a rider or team
+    # leaving or coming back never steps the page up or down: the
+    # withdrawn while the race runs, who come back at their places on the
+    # result, and those given a status after the start, who never do.
     off_track: list[StandingRow] = field(default_factory=list)
 
 

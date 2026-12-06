@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor, QFontMetricsF, QImage
 
 from madtracker.board import payloads as P
 from madtracker.board import scorebug
-from ui.board_helpers import faintest, record_looks, record_opacities, render, strings
+from ui.board_helpers import faintest, live_field, record_looks, record_opacities, render, strings
 
 # Invented riders: thirty distinct names of usual lengths, one surname long.
 FIRSTS = ["Arlo", "Bexa", "Corin", "Dalia", "Emrys", "Fenna"]
@@ -351,6 +351,43 @@ def test_the_rider_sizes_design_section_10_states_at_1080(qtbot, drawn):
         totals = {px for s, _r, px, _c in drawn if s in {str(r.total) for r in rows}}
         assert totals == {total_px}, n
         assert {px for s, _r, px, _c in drawn if s in SHORT} == {name_px}, n
+
+
+def rider_table_look(qtbot, s, size=(1920, 1080)) -> tuple:
+    """What the feed's table for ``s`` is sized at: the row height, the
+    total's and the names' sizes, the names' fit, and the rows a page is
+    sized for."""
+    from madtracker.control import board_feed as bf
+
+    layout, payload = bf.board_for(s.view())
+    assert layout == "sprint_points"
+    w = render(qtbot, layout, payload, size=size)
+    page = w.pages["sprint_points"]
+    _key, lay = page._rider_layout
+    look = (round(lay.rh), lay.total_f.pixelSize(), round(lay.name_size), round(lay.scale, 3))
+    return look, page.paging(payload)[2]
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (1024, 768)])
+@pytest.mark.parametrize("riders", [6, 9, 17])
+def test_a_rider_leaving_or_coming_back_never_resizes_the_table(qtbot, tmp_path, size, riders):
+    """The running table is sized for the field that started, so a rider
+    leaving (Did Not Finish, Disqualify, Withdrawn) or the Undo of it never
+    steps the rows or the type, where a field of one fewer would take other
+    sizes or fewer pages."""
+    store, s, ids = live_field(tmp_path, riders, teams=False)
+    try:
+        for r in ids[:4]:
+            assert s.click(r).ok
+        assert s.record_sprint().ok
+        start = rider_table_look(qtbot, s, size)
+        for kind in ("dnf", "dq", "withdrawn"):
+            assert s.act(ids[-1], kind).ok
+            assert rider_table_look(qtbot, s, size) == start, kind
+            assert s.undo().ok
+            assert rider_table_look(qtbot, s, size) == start, kind
+    finally:
+        store.close()
 
 
 # Elimination and the result -------------------------------------------------

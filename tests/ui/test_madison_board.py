@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QImage, QPainter
 from madtracker.board import payloads as P
 from madtracker.board import sample, scorebug
 from madtracker.control import formats
-from ui.board_helpers import faintest, record_looks, record_opacities, render, strings
+from ui.board_helpers import faintest, live_field, record_looks, record_opacities, render, strings
 
 NAMES = dict(sample.GROUP_A + sample.GROUP_B)
 # Color word, then the two riders' bibs, as the demo pairs them.
@@ -1148,6 +1148,97 @@ def test_the_first_lap_penalty_and_stamp_never_step_the_table_down(qtbot, drawn,
     stood, so none of them steps the totals or the surnames down."""
     seen = [table_sizes(qtbot, drawn, d) for d in race_states(teams)]
     assert all(s == seen[0] for s in seen)
+
+
+def team_table_look(qtbot, s, size) -> tuple:
+    """What the feed's table for ``s`` is sized at on a ``size`` board:
+    the row height, the total's and the surnames' pixel sizes, the
+    stacked riders, and the rows a page is sized for."""
+    from madtracker.control import board_feed as bf
+
+    layout, payload = bf.board_for(s.view())
+    assert layout == "madison"
+    w = render(qtbot, layout, payload, size=size)
+    page = w.pages["madison"]
+    _key, lay = page._layout
+    look = (round(lay.rh), lay.total_f.pixelSize(), lay.surname_f.pixelSize(), lay.stacked)
+    return look, page.paging(payload)[2]
+
+
+SIZES = [(1920, 1080), (1024, 768)]
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("teams, out", [(9, 1), (10, 2), (11, 3), (12, 4), (8, 1)])
+def test_a_team_leaving_or_coming_back_never_resizes_the_table(qtbot, tmp_path, size, teams, out):
+    """The running table is sized for the field that started, so a team
+    leaving (Did Not Finish, Disqualify, Withdrawn) or the Undo of it
+    never steps the rows, the totals, or the surnames up or down, even
+    where the rows left would fit on fewer pages."""
+    store, s, ids = live_field(tmp_path, teams, teams=True)
+    try:
+        for t in ids[:4]:
+            assert s.click(t).ok
+        assert s.record_sprint().ok
+        start = team_table_look(qtbot, s, size)
+        kinds = ["dnf", "dq", "withdrawn"]
+        for i, t in enumerate(ids[-out:]):
+            assert s.act(t, kinds[i % 3]).ok
+            assert team_table_look(qtbot, s, size) == start, kinds[i % 3]
+        for _ in range(out):
+            assert s.undo().ok
+            assert team_table_look(qtbot, s, size) == start
+        for kind in kinds:
+            assert s.act(ids[-1], kind).ok
+            assert team_table_look(qtbot, s, size) == start, kind
+            assert s.undo().ok
+            assert team_table_look(qtbot, s, size) == start, kind
+    finally:
+        store.close()
+
+
+def test_nine_teams_with_one_out_show_two_pages_of_four(qtbot, tmp_path):
+    """The rows left share the pages at the sizes nine teams have; a page
+    that would be empty is not shown."""
+    from madtracker.control import board_feed as bf
+
+    store, s, ids = live_field(tmp_path, 9, teams=True)
+    try:
+        for t in ids[:4]:
+            assert s.click(t).ok
+        assert s.record_sprint().ok
+        assert s.act(ids[-1], "dnf").ok
+        w = render(qtbot, *bf.board_for(s.view()))
+        page = w.pages["madison"]
+        assert page.paging(page.data)[:3] == (2, 4, 5)
+        for t in ids[4:8]:
+            assert s.act(t, "dq").ok
+        w = render(qtbot, *bf.board_for(s.view()))
+        page = w.pages["madison"]
+        assert page.paging(page.data)[:3] == (1, 4, 5)
+    finally:
+        store.close()
+
+
+def test_a_team_out_keeps_the_sizes_once_the_race_is_decided(qtbot, tmp_path):
+    """The decided table is sized for the same field the running one was,
+    so the result never steps the table up or down."""
+    store, s, ids = live_field(tmp_path, 9, teams=True, sprints=2)
+    try:
+        for t in ids[:4]:
+            assert s.click(t).ok
+        assert s.record_sprint().ok
+        assert s.act(ids[-1], "dnf").ok
+        assert s.act(ids[-2], "withdrawn").ok
+        running = team_table_look(qtbot, s, SIZES[0])
+        for t in ids[:-2]:
+            assert s.click(t).ok
+        if s.state != "provisional":
+            assert s.record_sprint().ok
+        assert s.state == "provisional"
+        assert team_table_look(qtbot, s, SIZES[0]) == running
+    finally:
+        store.close()
 
 
 HEADINGS = {"#", "LAPS", "PENALTY", "TOTAL"}

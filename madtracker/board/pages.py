@@ -2796,7 +2796,7 @@ class StandingsPage(Page):
         """(pages, rows drawn per page, rows a page is sized for, room for the dots).
 
         A page is sized for the whole table, the rows off the track
-        included, so their return never steps the rows down. The rows
+        included, so a row leaving or coming back never steps the rows. The rows
         drawn are balanced over pages no fuller than that, so a table
         with rows away never leaves one rider alone on a last page. The
         dots keep their room whenever the whole table takes more than a
@@ -2814,7 +2814,7 @@ class StandingsPage(Page):
     @staticmethod
     def sized(d: Standings) -> Standings:
         """The table the sizes are decided on: the rows drawn and the rows off the
-        track, which come back on the result."""
+        track, so the field that started sets the sizes however many have left."""
         return replace(d, rows=d.rows + d.off_track) if d.off_track else d
 
     def shown_page(self) -> int:
