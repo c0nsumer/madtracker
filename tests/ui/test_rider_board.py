@@ -1047,9 +1047,9 @@ def bare(img: QImage) -> QImage:
 def test_no_place_is_in_the_accent_until_the_first_score_has_made_a_leader(
     qtbot, drawn, monkeypatch
 ):
-    """The table comes in from the start list in start-list order, where the
-    first row's "1" leads nothing: no place is in the accent and no row
-    has a bar. The accent and the leader's bar arrive with the reorder."""
+    """The table comes in from the start list at 0, where the first row's
+    "1" leads nothing: no place is in the accent and no row has a bar.
+    The accent and the leader's bar arrive as the last total lands."""
     from madtracker.board import scorebug
     from madtracker.board import theme as t
 
@@ -1135,21 +1135,22 @@ def test_the_rider_start_list_clears_then_the_table_comes_in_before_the_first_ch
     img = page.grab().toImage()
     assert img == bare(img)
     # Partway, the rows come in top to bottom from the right, the
-    # headings with the first; the last row has not begun.
+    # headings with the first; the last row has not begun. The rows stand
+    # in the order the first sprint leaves them: riders 2 and 4, then the rest.
     looks.clear()
     frame(w, clock, drawn, scorebug.INTRO_CLEAR_MS + 4 * scorebug.INTRO_STAGGER_MS + 80)
     seen = {s: (op, dx) for s, op, dx in looks}
-    first, last = seen[name(0)], seen[name(4)]
+    first, last = seen[name(2)], seen[name(3)]
     assert first[0] > last[0] > 0
     assert 0 <= first[1] < last[1] <= scorebug.INTRO_DRIFT * page.u
     assert seen["TOTAL"] == pytest.approx(first)
     assert name(8) not in seen
-    # The zero table holds in start-list order, no leader and no chip,
+    # The zero table holds in its standings order, no leader and no chip,
     # until the wipe, the rows, and the hold end.
     looks.clear()
     bands.clear()
     at = frame(w, clock, drawn, intro_end() - 1)
-    assert not chips and order(at, list(range(9))) == list(range(9))
+    assert not chips and order(at, list(range(9))) == [2, 4, 0, 1, 3, 5, 6, 7, 8]
     assert strings(drawn).count("0") == 9
     assert {(op, dx) for _s, op, dx in looks} == {(1.0, 0.0)}
     assert len(bands) == 9 and t.ACCENT.name() not in {b["color"] for b in bands}
@@ -1243,9 +1244,10 @@ def test_headless_rider_boards_show_the_table_at_once(qtbot, drawn, monkeypatch)
 
 
 def test_a_long_field_comes_in_on_the_page_that_holds_the_first_scorers(qtbot, drawn, monkeypatch):
-    """Eighteen riders are two pages of nine; the first sprint's two
-    scorers from the start list's second half bring the table in on its
-    second page, so the stands see their chips."""
+    """Eighteen riders are two pages of nine. The table comes in in the
+    order the first sprint leaves it, so its scorers from the start list's
+    second half stand at the top of the first page, and the stands see
+    every chip."""
     from madtracker.board import scorebug
 
     chips = record_score_chips(monkeypatch)
@@ -1253,12 +1255,103 @@ def test_a_long_field_comes_in_on_the_page_that_holds_the_first_scorers(qtbot, d
     w.set_layout("sprint_points", data)
     page = w.pages["sprint_points"]
     at = frame(w, clock, drawn, intro_end(9) - 1)
-    assert order(at, list(range(18))) == list(range(9, 18))
-    assert {"10", "18"} <= set(at)
-    for ms in (50, scorebug.STEP_GAP_MS + 100, SETTLED):
+    assert order(at, list(range(18))) == [12, 14, 1, 0, 2, 3, 4, 5, 6]
+    assert {"1", "9"} <= set(at) and "18" not in at
+    for ms in (50, scorebug.STEP_GAP_MS + 100, 2 * scorebug.STEP_GAP_MS + 100, SETTLED):
         frame(w, clock, drawn, intro_end(9) + ms)
-    assert list(dict.fromkeys(c[0] for c in chips)) == ["+5", "+3"]
+    assert list(dict.fromkeys(c[0] for c in chips)) == ["+5", "+3", "+2"]
     assert not page.scoring_now()
+
+
+def test_a_first_lap_lost_brings_a_long_table_in_on_the_page_that_holds_it(
+    qtbot, drawn, monkeypatch
+):
+    """A lap lost as the race's first entry puts its rider last, on the
+    second page, so the table comes in there and the stands see the chip."""
+    chips = record_score_chips(monkeypatch)
+    w, clock, _first = turning(qtbot, 18)
+    data = scored(zero_table(18), {3: -20}, kind="lap_lost", laps={3: -1})
+    w.set_layout("sprint_points", data)
+    page = w.pages["sprint_points"]
+    at = frame(w, clock, drawn, intro_end(9) - 1)
+    assert order(at, list(range(18))) == [*range(10, 18), 3]
+    assert {"10", "18"} <= set(at)
+    frame(w, clock, drawn, intro_end(9) + 50)
+    assert [c[0] for c in chips] == ["−20"]
+    frame(w, clock, drawn, intro_end(9) + SETTLED)
+    assert not page.scoring_now()
+
+
+def test_the_first_sprint_comes_in_in_its_standings_order_and_plays_down_the_list(
+    qtbot, drawn, monkeypatch
+):
+    """The table's first look is the order the first sprint leaves it in,
+    every total at 0, so the stands never see one order and then another.
+    The chips run down the list from the top, 1st first, no row moves,
+    and the play ends as the last total lands. A second sprint reorders."""
+    from madtracker.board import scorebug
+
+    chips = record_score_chips(monkeypatch)
+    w, clock, data = turning(qtbot, 9, {6: 5, 3: 3, 7: 2})
+    w.set_layout("sprint_points", data)
+    page = w.pages["sprint_points"]
+    standing = [6, 3, 7, 0, 1, 2, 4, 5, 8]
+
+    def ys(at: dict) -> dict[int, float]:
+        return {i: at[name(i)][0].center().y() for i in range(9)}
+
+    at = frame(w, clock, drawn, intro_end() - 1)
+    assert order(at, list(range(9))) == standing
+    assert strings(drawn).count("0") == 9 and not chips
+    held = ys(at)
+    gap, land = scorebug.STEP_GAP_MS, scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+    # Each chip on its own row, the top three rows in step order.
+    for i, step in enumerate(("+5", "+3", "+2")):
+        chips.clear()
+        at = frame(w, clock, drawn, intro_end() + i * gap + 100)
+        mine = [c for c in chips if c[0] == step]
+        assert mine and mine[-1][3].center().y() == pytest.approx(held[standing[i]], abs=1)
+        assert ys(at) == held
+    # The play ends when the last total lands, with nothing left to slide.
+    end = intro_end() + 2 * gap + land
+    assert ys(frame(w, clock, drawn, end - 1)) == held and page.scoring_now()
+    at = frame(w, clock, drawn, end + 1)
+    assert not page.scoring_now() and ys(at) == held
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
+    assert w.grab().toImage() == fresh.grab().toImage()
+    # A later sprint plays from the order in view and reorders after.
+    start = clock.now()
+    w.set_layout("sprint_points", scored(data, {8: 9}))
+    at = frame(w, clock, drawn, start + land + scorebug.REORDER_MS / 2)
+    assert held[standing[0]] < at[name(8)][0].center().y() < held[8]
+    at = frame(w, clock, drawn, start + land + scorebug.REORDER_MS + 10)
+    assert order(at, list(range(9)))[0] == 8 and not page.scoring_now()
+
+
+def test_the_first_sprints_places_turn_as_its_last_total_lands(qtbot, drawn, monkeypatch):
+    """The zero table numbers its rows down the page with no leader. With
+    no slide to carry them, the places turn as the last total rises in:
+    a tie's second "2" gives way to "1" then, and "1" takes the accent."""
+    from madtracker.board import scorebug
+    from madtracker.board import theme as t
+
+    looks = record_looks(monkeypatch)
+    w, clock, data = turning(qtbot, 9, {6: 3, 3: 3})
+    data.rows[1].rank = 1
+    w.set_layout("sprint_points", data)
+    rising = intro_end() + scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS + scorebug.SWAP_MS / 2
+    at = frame(w, clock, drawn, intro_end() - 1)
+    assert at["1"][2] == t.TEXT.name()
+    assert [s for s in strings(drawn) if s in ("1", "2")] == ["1", "2"]
+    looks.clear()
+    frame(w, clock, drawn, rising)
+    first = next(c for s, _r, _px, c in drawn if s == "1")
+    assert first not in (t.TEXT.name(), t.ACCENT.name())
+    assert [op for s, op, _dx in looks if s == "2"] == [pytest.approx(0.5, abs=0.45)]
+    clock.advance(scorebug.SWAP_MS)
+    assert not w.pages["sprint_points"].scoring_now()
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
+    assert w.grab().toImage() == fresh.grab().toImage()
 
 
 # The elimination move ---------------------------------------------------------

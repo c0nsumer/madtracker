@@ -35,13 +35,13 @@ REORDER_MS = 500
 # burst of sprints catches up to the newest totals.
 RUSH = 2.0
 # The first score of a race turns the start list into the table before it
-# plays: row by row, top to bottom, as the rotation's changes move, each
-# table row fading in from INTRO_DRIFT units right. A Madison's start list
-# row fades out under its table row, drifting as far left. A rider start
-# list lines up with no table row, so it first clears top to bottom over
+# plays. The table comes in in the order the score leaves it, so it lines
+# up with no start list row: the start list first clears top to bottom over
 # INTRO_CLEAR_MS behind a soft edge INTRO_CLEAR_BAND units tall, and the
-# rows come in on the cleared board. The zero table then holds for
-# INTRO_HOLD_MS, so the turn and the first chip read as two moves.
+# table's rows then come in on the cleared board, row by row, top to bottom,
+# as the rotation's changes move, each fading in from INTRO_DRIFT units
+# right. The zero table then holds for INTRO_HOLD_MS, so the turn and the
+# first chip read as two moves.
 INTRO_STAGGER_MS = ROW_STAGGER_MS
 INTRO_FADE_MS = 500
 INTRO_DRIFT = 30

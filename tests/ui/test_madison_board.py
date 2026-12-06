@@ -5,7 +5,7 @@ import math
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import QRectF
+from PySide6.QtCore import QRect, QRectF
 from PySide6.QtGui import QColor, QImage, QPainter
 
 from madtracker.board import payloads as P
@@ -1976,13 +1976,13 @@ def zero_table(teams: int = 5) -> P.Standings:
 
 
 def turn_ms(teams: int = 5) -> float:
-    """When the turn from the start list and its hold end and the first score plays."""
+    """When the start list has cleared, the rows have come in, the hold has ended, and the first score plays."""
     from madtracker.board import scorebug
 
-    return scorebug.intro_ms(teams) + scorebug.INTRO_HOLD_MS
+    return scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(teams) + scorebug.INTRO_HOLD_MS
 
 
-def test_the_first_sprint_plays_from_a_zero_table_in_start_list_order(qtbot, drawn):
+def test_the_first_sprint_plays_from_a_zero_table_in_its_standings_order(qtbot, drawn):
     prev = start_list(5)
     data = scored(zero_table(5), {"Red": 5, "Orange": 3})
     w, clock = playing(qtbot, prev, layout="pre_race")
@@ -1990,7 +1990,7 @@ def test_the_first_sprint_plays_from_a_zero_table_in_start_list_order(qtbot, dra
     at = frame(w, clock, drawn, turn_ms() + 100)
     # Every total reads 0, Red's old one too as it is knocked down.
     assert strings(drawn).count("0") == 5
-    assert order(at, RIDERS) == ["Delgado", "Okafor", "Kowalczyk", "Whitfield", "Ferreira"]
+    assert order(at, RIDERS) == ["Okafor", "Kowalczyk", "Delgado", "Whitfield", "Ferreira"]
     at = frame(w, clock, drawn, turn_ms() + SETTLED)
     assert order(at, RIDERS) == ["Okafor", "Kowalczyk", "Delgado", "Whitfield", "Ferreira"]
     assert {"5", "3"} <= set(at)
@@ -2003,7 +2003,7 @@ def test_the_first_sprint_plays_from_a_zero_table_in_start_list_order(qtbot, dra
 def test_the_start_list_and_the_table_stand_their_rows_on_the_same_bands(
     qtbot, drawn, monkeypatch, teams
 ):
-    """The turn fades each start list row into the table's row on the same band."""
+    """The start list and the table set their rows on the same bands, so nothing changes size or place."""
     bands = record_bands(monkeypatch)
     w = render(qtbot, "pre_race", start_list(teams))
     start = [(r.top(), r.bottom()) for r, _s, _z in bands]
@@ -2012,6 +2012,15 @@ def test_the_start_list_and_the_table_stand_their_rows_on_the_same_bands(
     w.grab()
     assert [(r.top(), r.bottom()) for r, _s, _z in bands] == start
     assert len(start) == teams
+
+
+def bare(img: QImage) -> QImage:
+    """A board page of ``img``'s size with nothing on it."""
+    from madtracker.board import theme as t
+
+    out = QImage(img.size(), img.format())
+    out.fill(t.BG)
+    return out
 
 
 def turning(qtbot, teams: int = 5):
@@ -2026,6 +2035,7 @@ def test_the_first_score_turns_the_start_list_into_the_table_row_by_row(qtbot, d
 
     chips = record_chips(monkeypatch)
     looks = record_looks(monkeypatch)
+    bands = record_bands(monkeypatch)
     w, clock, _prev, data = turning(qtbot)
     picture = w.pages["pre_race"].grab().toImage()
     w.set_layout("madison", data)
@@ -2035,20 +2045,93 @@ def test_the_first_score_turns_the_start_list_into_the_table_row_by_row(qtbot, d
     looks.clear()
     assert page.grab().toImage() == picture
     assert not looks and not chips and page.scoring_now()
-    # Partway, the rows turn top to bottom: the first nearly in, the last
-    # still fading in from the right.
+    # Mid-wipe the board is bare above the soft edge and the start list
+    # stands untouched below it, with no table row begun.
+    clock.advance(scorebug.INTRO_CLEAR_MS / 2)
+    img = page.grab().toImage()
+    edge = -scorebug.INTRO_CLEAR_BAND * page.u
+    top = edge + scorebug.intro_clear(clock.now()) * (img.height() - edge)
+    above = QRect(0, 0, img.width(), math.floor(top) - 1)
+    below = QRect(0, math.ceil(top - edge) + 1, img.width(), img.height())
+    assert img.copy(above) == bare(img).copy(above)
+    assert img.copy(below) == picture.copy(below)
+    assert not chips and not [s for s, *_ in looks if s in RIDERS]
+    # Once it has cleared, nothing of the start list is left, and no table row has begun.
+    clock.advance(scorebug.INTRO_CLEAR_MS - clock.now())
+    img = page.grab().toImage()
+    assert img == bare(img)
+    # Partway, the rows come in top to bottom on the cleared board: the
+    # first nearly in, the last still fading in from the right, and the
+    # rows not yet begun bare, with no start list under them.
     looks.clear()
-    frame(w, clock, drawn, 4 * scorebug.INTRO_STAGGER_MS + 80)
+    bands.clear()
+    frame(w, clock, drawn, scorebug.INTRO_CLEAR_MS + 3 * scorebug.INTRO_STAGGER_MS + 80)
     seen = {s: (op, dx) for s, op, dx in looks}
-    first, last = seen["Delgado"], seen["Ferreira"]
+    first, last = seen["Okafor"], seen["Whitfield"]
     assert first[0] > last[0] > 0
-    assert 0 <= first[1] < last[1] <= scorebug.INTRO_DRIFT
+    assert 0 <= first[1] < last[1] <= scorebug.INTRO_DRIFT * page.u
+    assert "Ferreira" not in seen
+    assert len(bands) == 4
+    img = page.grab().toImage()
+    foot = math.ceil(max(r.bottom() for r, *_ in bands)) + 1
+    below = QRect(0, foot, img.width(), img.height() - foot)
+    assert img.copy(below) == bare(img).copy(below)
     # The zero table holds with no chip until the turn and the hold end.
     at = frame(w, clock, drawn, turn_ms() - 1)
     assert not chips and strings(drawn).count("0") == 5
     assert {op for s, op, _dx in looks if s in at} >= {1.0}
     frame(w, clock, drawn, turn_ms() + 50)
     assert [s for s, *_ in chips] == ["+5"]
+
+
+def test_the_first_sprint_comes_in_in_its_standings_order_and_plays_down_the_list(
+    qtbot, drawn, monkeypatch
+):
+    """The table's first look is the order the first sprint leaves it in,
+    every total at 0, so the stands never see one order and then another.
+    Each slot's start list row gives way to the team the sprint puts
+    there. The chips run down the list from the top, 1st first, no row
+    moves, and the play ends as the last total lands. A second sprint
+    reorders."""
+    from madtracker.board import scorebug
+
+    chips = record_chips(monkeypatch)
+    w, clock, _prev, _first = turning(qtbot)
+    data = scored(zero_table(5), {"Black": 5, "Orange": 3, "Blue": 2, "Red": 1})
+    w.set_layout("madison", data)
+    page = w.pages["madison"]
+    standing = ["Ferreira", "Kowalczyk", "Delgado", "Okafor", "Whitfield"]
+
+    def ys(at: dict) -> dict[str, float]:
+        return {n: at[n][0].center().y() for n in RIDERS}
+
+    at = frame(w, clock, drawn, turn_ms() - 1)
+    assert order(at, RIDERS) == standing
+    assert strings(drawn).count("0") == 5 and not chips
+    held = ys(at)
+    gap, land = scorebug.STEP_GAP_MS, scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+    # Each chip on its own row, the top four rows in step order: each
+    # stands as far from its team's first surname as the others do.
+    offsets = []
+    for i, step in enumerate(("+5", "+3", "+2", "+1")):
+        at = frame(w, clock, drawn, turn_ms() + i * gap + 100)
+        offsets.append(at[step][0].center().y() - held[standing[i]])
+        assert ys(at) == held
+    assert offsets == pytest.approx([offsets[0]] * 4, abs=1)
+    assert list(dict.fromkeys(c for c, *_ in chips)) == ["+5", "+3", "+2", "+1"]
+    # The play ends when the last total lands, with nothing left to slide.
+    end = turn_ms() + 3 * gap + land
+    assert ys(frame(w, clock, drawn, end - 1)) == held and page.scoring_now()
+    at = frame(w, clock, drawn, end + 1)
+    assert not page.scoring_now() and ys(at) == held
+    assert at_rest_as(qtbot, w, copy.deepcopy(data))
+    # A later sprint plays from the order in view and reorders after.
+    start = clock.now()
+    w.set_layout("madison", scored(data, {"Yellow": 9}))
+    at = frame(w, clock, drawn, start + land + scorebug.REORDER_MS / 2)
+    assert held["Ferreira"] < at["Whitfield"][0].center().y() < held["Whitfield"]
+    at = frame(w, clock, drawn, start + land + scorebug.REORDER_MS + 10)
+    assert order(at, RIDERS)[0] == "Whitfield" and not page.scoring_now()
 
 
 def test_a_redraw_mid_turn_leaves_it_turning(qtbot, drawn, monkeypatch):

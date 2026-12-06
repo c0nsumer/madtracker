@@ -39,6 +39,7 @@ entry names the version shown in About.
 - On the scoreboard, a sprint's chips come in about a third of a second apart instead of one after another, so a four-place sprint's rows are in their new order in about 2.6 seconds.
 - When a rider is put out of an Elimination, the scoreboard moves their row or card from the riders still racing to the red Eliminated card. The other riders close the gap, and the count of riders remaining changes as the card lands.
 - On the Points Race and Tempo Race scoreboard table, every other row is a lighter stripe, so a rider can follow their row from bib to total from across the track.
+- When a race's first sprint or lap is recorded, the scoreboard clears the start list, and the table comes in already in the order of the standings, every total at 0. The points then play down the list from the top, and the rows do not move afterward.
 
 ## 1.1.5 (2026-Oct-30)
 

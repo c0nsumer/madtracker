@@ -4102,7 +4102,7 @@ def test_a_madison_sprint_plays_on_the_board_and_undo_stops_it(make_app, tmp_pat
     if isinstance(before, PreRace):
         # The start list turns into the table before the first score plays.
         rows = min(page.per_page(), len(new.rows))
-        clock.advance(scorebug.intro_ms(rows) + scorebug.INTRO_HOLD_MS)
+        clock.advance(scorebug.INTRO_CLEAR_MS + scorebug.intro_ms(rows) + scorebug.INTRO_HOLD_MS)
     clock.advance(100)
     c.board.grab()
     assert page.scoring_now() and chips == [f"+{gain}"]

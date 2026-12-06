@@ -2077,8 +2077,8 @@ class Scene(NamedTuple):
 def place_ink(place: str, leader: bool = True) -> QColor:
     """The leader's place in the accent, as on the podium page; the rest in full ink.
 
-    ``leader`` is off for a "1" that leads nothing: the first row of a
-    table still in start-list order, before its first score lands.
+    ``leader`` is off for a "1" that leads nothing: the first row of the
+    zero table the start list turns into, before its first score lands.
     """
     return t.ACCENT if leader and place in ("1", "1st") else t.TEXT
 
@@ -2150,8 +2150,7 @@ class Turn:
     ``start`` is the clock's time at the turn and ``picture`` the start
     list as the board showed it (None when there was none to take).
     ``rows`` turn on ``page``, the table's page that holds the first
-    play, from ``clear`` ms on, once a rider start list has cleared
-    (0 for a Madison's). ``plays`` are the score changes that wait
+    play, once the start list has cleared (INTRO_CLEAR_MS). ``plays`` are the score changes that wait
     for the turn and its hold: they join the queue at ``release``, a time
     worked out from the turn's start and not from when a board next
     paints, so the TV and the preview start them at one moment.
@@ -2161,17 +2160,16 @@ class Turn:
     picture: QPixmap | None
     rows: int
     page: int
-    clear: float = 0.0
     plays: list[Play] = field(default_factory=list)
 
     @property
     def release(self) -> float:
         rows = scorebug.intro_ms(self.rows)
-        return self.start + self.clear + rows + scorebug.INTRO_HOLD_MS
+        return self.start + scorebug.INTRO_CLEAR_MS + rows + scorebug.INTRO_HOLD_MS
 
     def row_ms(self, now: float) -> float:
         """Milliseconds into the rows' turn at ``now``; negative while the start list clears."""
-        return now - self.start - self.clear
+        return now - self.start - scorebug.INTRO_CLEAR_MS
 
 
 class TurnRow(NamedTuple):
@@ -2193,6 +2191,22 @@ def reorder_progress(play: Play, frame: Frame) -> float:
         if after[k] != i:
             return (frame.rows[k] - i) / (after[k] - i)
     return 0.0
+
+
+def place_progress(play: Play, frame: Frame) -> float:
+    """How far a play's places have turned from the old ones to the new, 0 to 1.
+
+    They turn as the rows slide. A play that keeps its order (the first
+    score, whose table comes in already in its new order) has no slide,
+    so its places turn as its last total rises in and stand when it lands.
+    """
+    if play.before != play.after:
+        return reorder_progress(play, frame)
+    last = play.steps[-1]
+    ms = frame.chips.get(last.key)
+    if ms is None:
+        return 1.0 if frame.totals.get(last.key) == last.new else 0.0
+    return ease_out(phase(ms, scorebug.SWAP_AT_MS, scorebug.SWAP_MS))
 
 
 def row_stripe(play: Play, key: Key, at: float) -> float:
@@ -2359,9 +2373,7 @@ class StandingsPage(Page):
         """Start the turn from the start list in view to this table, before its first score.
 
         The Madison's table is new to the stands, so it starts on the names
-        view of its first page, which is where the start list's rows stand.
-        A rider table's rows line up with no start list, so it comes in on
-        the page that holds the most of the first score's changes, the
+        view of its first page. A rider table comes in on the page that holds the most of the first score's changes, the
         first such page on a tie, and the stands see those chips play.
         """
         self.stop_motion()
@@ -2373,8 +2385,7 @@ class StandingsPage(Page):
         rows = len(data.rows[page * per_page : (page + 1) * per_page])
         outgoing = self.outgoing
         picture = outgoing.grab() if isinstance(outgoing, PreRacePage) else None
-        clear = 0.0 if self.teams() else scorebug.INTRO_CLEAR_MS
-        self._turn = Turn(start=now, picture=picture, rows=rows, page=page, clear=clear)
+        self._turn = Turn(start=now, picture=picture, rows=rows, page=page)
         self._ticker.poke()
 
     def _steps_on(self, data: Standings, prev: PreRace, page: int) -> int:
@@ -2443,10 +2454,10 @@ class StandingsPage(Page):
         """The play from ``prev``'s table to ``data``'s, for the entrants on ``page``.
 
         ``page`` is the page in view unless given. The first score of a
-        race plays from the start list: every rider or team at 0, in
-        start-list order, with no leader. One that scored on another page
-        goes straight to its new values, and one whose total did not
-        change has no step. None when no step is left.
+        race plays from the start list: every rider or team at 0, already
+        in the order the score leaves them, with no leader. One that
+        scored on another page goes straight to its new values, and one
+        whose total did not change has no step. None when no step is left.
         """
         olds, places, rows, shown_before, shown_after, page = self._orders(data, prev, page)
         steps: list[Step] = []
@@ -2500,11 +2511,14 @@ class StandingsPage(Page):
         ``prev``'s rows and places by key, ``data``'s rows by key, the
         rows on the page before and after, and the page (the one in view
         unless given). The first score of a race plays from the start
-        list: every rider or team at 0, in start-list order.
+        list: every rider or team at 0, already in the order the score
+        leaves them. The stands have seen no table yet, so a first look in
+        one order and a reorder to another would read as two tables; the
+        chips then run down the list from the top, and nothing slides.
         """
         olds: dict[Key, StandingRow] = {}
         if isinstance(prev, PreRace):
-            old_order = [tuple(e.bibs) for e in prev.roster]
+            old_order = [row_key(r) for r in data.rows]
             places = {k: str(i + 1) for i, k in enumerate(old_order)}
         else:
             olds = {row_key(r): r for r in prev.rows}
@@ -2689,8 +2703,8 @@ class StandingsPage(Page):
 
         if pages > 1:
             p.save()
-            if turn is not None and not self.teams():
-                # The rider start list has no dots: they come in with the last row.
+            if turn is not None:
+                # The start list clears from the board whole: the table's dots come in with its last row.
                 p.setOpacity(scorebug.intro_row(turn.row_ms(now), turn.rows - 1))
             page_dots(p, area, pages, page, u)
             p.restore()
@@ -2778,8 +2792,9 @@ class StandingsPage(Page):
     ) -> None:
         """The start list clearing from the board, then the rider table coming in a row at a time.
 
-        The start list's rows line up with none of the table's, so a row
-        crossing one would show two names at once: the start list clears
+        The table comes in in the order its first score leaves it, so its
+        rows line up with none of the start list's, and a row crossing one
+        would show two names at once: the start list clears
         first, top to bottom (``clear_picture``), and the table's rows
         then fade in from the right on the cleared board, the headings
         with the first. Only opacity and position move, and the rows
@@ -2845,20 +2860,6 @@ class StandingsPage(Page):
         q.fillRect(QRectF(0, 0, self.width(), band), fade)
         q.end()
         p.drawImage(QPointF(0, top), strip)
-
-    def turn_picture(self, p: QPainter, turn: Turn, band: QRectF, k: float, dx: float = 0) -> None:
-        """The start list's picture over ``band`` as the row there is ``k`` into its turn.
-
-        The start list leaves faster than the table arrives, so a row's
-        old and new names are never on the board at full strength together.
-        """
-        if k >= 1 or turn.picture is None:
-            return
-        p.save()
-        p.setClipRect(band)
-        p.setOpacity((1 - k) ** 3)
-        p.drawPixmap(QPointF(dx, 0), turn.picture)
-        p.restore()
 
     def turn_arriving(self, p: QPainter, k: float) -> None:
         """Saves the painter and sets it for a table row ``k`` into its turn; the caller restores it."""
@@ -3087,7 +3088,7 @@ class StandingsPage(Page):
         """
         rows = {row_key(r): r for r in scene.end.rows}
         # A quiet play's places turn with its figures, whether or not a row moves.
-        moved = frame.fade if play.quiet else reorder_progress(play, frame)
+        moved = frame.fade if play.quiet else place_progress(play, frame)
         for slot in range(min(self.per_page(), len(play.before))):
             rect = QRectF(x, top + slot * pitch, w, h)
             after = rows.get(play.after[slot])
@@ -3254,26 +3255,24 @@ class StandingsPage(Page):
             t.text(p, rect, total, lay.total_f, t.TEXT, RIGHT)
 
     def team_turn(self, p: QPainter, area: QRectF, lay: TeamTable, rows: list, turn: Turn) -> None:
-        """The start list turning into the table, a row at a time, then the table held.
+        """The start list clearing from the board, then the table coming in a row at a time.
 
-        The start list's rows and the table's start at the page's top with
-        one height and gap, so each row's band of the start list's picture
-        fades out drifting left while the table's row fades in from the
-        right over the same band; only opacity and position move. The
-        table's rows stand as the first play starts from them, so the
-        play's first frame follows on with nothing moving but its chip.
+        As on the rider table (``rider_turn``): the table comes in in the
+        order its first score leaves it, so a slot's team can differ from
+        the start list's, and a row crossing another would show two teams
+        in one place, or one team twice on the board. The start list
+        clears first, top to bottom, and the table's rows then fade in from
+        the right on the cleared board. The rows stand as the first play
+        starts from them, so its first frame moves nothing but its chip.
         """
-        ms = turn.row_ms(self.now())
-        drift = scorebug.INTRO_DRIFT * self.u
+        now = self.now()
+        self.clear_picture(p, turn, scorebug.intro_clear(now - turn.start))
+        ms = turn.row_ms(now)
         pitch = lay.rh + lay.gap
         labels = {row_key(r): label for r, label in zip(self.data.rows, lay.labels, strict=True)}
         for i, r in enumerate(self._turn_rows(rows, turn)):
             y = lay.rows_top + i * pitch
             k = scorebug.intro_row(ms, i)
-            # The band and half the gap on each side, so the rows' bands
-            # of the picture meet with nothing left between.
-            band = QRectF(0, y - lay.gap / 2, self.width(), pitch)
-            self.turn_picture(p, turn, band, k, -drift * k)
             if k > 0:
                 self.turn_arriving(p, k)
                 rect = QRectF(area.x(), y, lay.rank_w, lay.rh)
