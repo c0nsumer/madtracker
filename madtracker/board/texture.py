@@ -47,6 +47,13 @@ _BUNDLED = ("slant", "chevrons", "dots")
 # grain and chevrons small Vs, so neither is as tall as a row's text.
 # A venue's own shape is drawn at 1.0.
 BASE_SCALE = {"slant": 1.0, "chevrons": 0.75, "dots": 0.28}
+# How far a bundled pattern's shape leans over its height, as a share of
+# its width: a slant stroke leans 18 of its 29 units. Each row of the grid
+# sits half a pitch aside of the one above, so a leaning stroke joins the
+# one below only when that half step is its lean over one row. A pattern
+# named here takes that pitch in place of PITCH_X, and its strokes run as
+# unbroken lines where the grid's pitch would leave a jog in each.
+BASE_LEAN = {"slant": 18 / 29}
 
 _SVG_NS = "http://www.w3.org/2000/svg"
 _SHAPES = ("path", "polygon", "rect", "circle", "ellipse")
@@ -250,7 +257,9 @@ class Texture:
     back to the default pattern, so a texture always draws something.
     """
 
-    def __init__(self, svg: bytes, *, builtin: bool = False, scale: float = 1.0):
+    def __init__(
+        self, svg: bytes, *, builtin: bool = False, scale: float = 1.0, lean: float | None = None
+    ):
         measured = _measure(svg)
         if measured is None:
             fallback = pattern_svg(DEFAULT_PATTERN)
@@ -265,6 +274,7 @@ class Texture:
         self._aspect = ink.width() / ink.height()
         self._builtin = builtin
         self._scale = scale
+        self._lean = lean
         self._cells: dict[tuple[float, float], QImage] = {}
         self._brushes: dict[tuple[float, float, int], QBrush] = {}
 
@@ -281,8 +291,14 @@ class Texture:
             return self._cells[key]
         h = TILE_H * self._scale * u * dpr
         w = h * self._aspect
-        width = min(MAX_CELL_PX, max(1, round(PITCH_X * w)))
+        pitch_x = PITCH_X if self._lean is None else 2 * PITCH_Y * self._lean
+        width = min(MAX_CELL_PX, max(1, round(pitch_x * w)))
         height = min(MAX_CELL_PX, max(1, round(2 * PITCH_Y * h)))
+        if self._lean is not None:
+            # The cell is whole pixels, so the shape is drawn a hair wider
+            # or narrower: its lean down the cell is then the cell's width
+            # exactly, and the lines meet at every size.
+            w = width * h / (self._lean * height)
         image = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
         image.fill(Qt.GlobalColor.transparent)
         p = QPainter(image)
@@ -335,4 +351,4 @@ def make_texture(pattern: str, venue_svg: bytes | None) -> Texture | None:
     svg = pattern_svg(pattern) or pattern_svg(DEFAULT_PATTERN)
     assert svg is not None
     key = pattern if pattern in BASE_SCALE else DEFAULT_PATTERN
-    return Texture(svg, builtin=True, scale=BASE_SCALE[key])
+    return Texture(svg, builtin=True, scale=BASE_SCALE[key], lean=BASE_LEAN.get(key))

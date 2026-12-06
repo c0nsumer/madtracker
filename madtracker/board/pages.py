@@ -5028,7 +5028,7 @@ FINISH_FILL_LEAST = 5
 # left of its row.
 PLACE_GAP = 20
 # The places the rows below the podium may show (FINISH_PLANS' last plan
-# holds 27). Until a result is decided its place column is as wide as the
+# holds 24). Until a result is decided its place column is as wide as the
 # widest of them, so the rows hold still while a Win-and-Out's bells
 # decide its places; a decided result's places stand, so its column is as
 # wide as they need.
@@ -5082,7 +5082,7 @@ class FinishPage(Page):
         Below the podium every row keeps REST_PITCH, so the plates (what
         the stands match to the track) stay readable. A long result takes
         room from the podium, then opens a third column; only past that
-        (more than 27 places) does it leave off its last places.
+        (more than 24 places) does it leave off its last places.
         """
         u = self.u
         rest = d.placings[3:]

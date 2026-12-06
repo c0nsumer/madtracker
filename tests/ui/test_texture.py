@@ -1,5 +1,6 @@
 """The board's texture engine: a shape tiled in a staggered grid."""
 
+import pytest
 from PySide6.QtCore import QPointF
 from PySide6.QtGui import QColor, QImage
 
@@ -36,6 +37,26 @@ def test_the_builtin_tile_is_a_stroke_at_the_boards_slant(qapp):
     top, foot = span(2), span(h - 3)
     lean = top[0] - foot[0]
     assert abs(lean - theme.SLANT * (h - 5)) <= 2
+
+
+@pytest.mark.parametrize(("u", "dpr"), [(1.0, 1.0), (1.0, 2.0), (0.5, 2.0), (2.0, 1.0)])
+def test_the_slant_strokes_of_every_row_join_into_unbroken_lines(qapp, u, dpr):
+    """Down the tiled cell, a stroke's left edge only ever creeps left a pixel
+    at a time: a row of the grid half a pitch aside of the stroke's lean
+    would show as a jog of several pixels in every line."""
+    cell = texture.make_texture("slant", None).cell(u, dpr)
+    w, h = cell.width(), cell.height()
+
+    def edge(y: int) -> int:
+        ink = [cell.pixelColor(x, y % h).alpha() > 128 for x in range(w)]
+        starts = [x for x in range(w) if ink[x] and not ink[x - 1]]
+        assert len(starts) == 1, (y, starts)
+        return starts[0]
+
+    edges = [edge(y) for y in range(2 * h + 1)]
+    steps = {(a - b) % w for a, b in zip(edges, edges[1:], strict=False)}
+    assert steps <= {0, 1}, steps
+    assert 1 in steps, "the strokes lean"
 
 
 def test_a_venue_shape_tiles_in_a_staggered_grid(qapp):
