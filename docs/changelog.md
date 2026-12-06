@@ -37,6 +37,7 @@ entry names the version shown in About.
 - After an Undo or a correction, the scoreboard's totals fade to the figures that stand while the rows slide back to their places, instead of changing all at once. No chip plays, and nothing on the board says a correction was made.
 - Each Madison row on the scoreboard carries a dark tint of the team's color from its block all the way to the total, on the start list and the table, so the total reads as the team's. A dark color such as Black or Brown has its light outline around the whole row.
 - On the scoreboard, a sprint's chips come in about a third of a second apart instead of one after another, so a four-place sprint's rows are in their new order in about 2.6 seconds.
+- When a rider is put out of an Elimination, the scoreboard moves their row or card from the riders still racing to the red Eliminated card. The other riders close the gap, and the count of riders remaining changes as the card lands.
 
 ## 1.1.5 (2026-Oct-30)
 

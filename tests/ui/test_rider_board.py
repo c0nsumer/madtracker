@@ -1257,3 +1257,292 @@ def test_a_long_field_comes_in_on_the_page_that_holds_the_first_scorers(qtbot, d
         frame(w, clock, drawn, intro_end(9) + ms)
     assert list(dict.fromkeys(c[0] for c in chips)) == ["+5", "+3"]
     assert not page.scoring_now()
+
+
+# The elimination move ---------------------------------------------------------
+
+
+def put_out(before: P.Elimination, i: int) -> P.Elimination:
+    """``before`` with its ``i``th rider still in put out at the bell."""
+    going = before.remaining[i]
+    return P.Elimination(
+        header=before.header,
+        remaining=[e for e in before.remaining if e is not going],
+        last_eliminated=going,
+        eliminated=[*before.eliminated, before.last_eliminated],
+    )
+
+
+def eliminating(qtbot, before: P.Elimination, label: str = "bibs_names"):
+    """A clocked board showing ``before``, the page a rider is put out from."""
+    from madtracker.board.motion import ManualClock
+
+    w = render(qtbot, "elimination", before, label=label)
+    clock = ManualClock(0.0)
+    w.set_clock(clock)
+    return w, clock
+
+
+def record_marks(monkeypatch) -> list[tuple[str, QRectF, float, float]]:
+    """Every string and plate as it lands on the page: its text, its rect
+    through the painter's transform, the painter's opacity, and its size
+    (a plate's height, or the type's), the digits on a plate left out."""
+    from madtracker.board import theme as t
+
+    marks: list = []
+    text, plate = t.text, t.plate
+
+    def record_text(p, rect, s, *args, **kwargs):
+        if not drawing_plate:
+            size = args[0].pixelSize() * p.transform().m22()
+            marks.append((s, p.transform().mapRect(QRectF(rect)), p.opacity(), size))
+        return text(p, rect, s, *args, **kwargs)
+
+    drawing_plate = False
+
+    def record_plate(p, rect, bib, out=False):
+        nonlocal drawing_plate
+        mapped = p.transform().mapRect(QRectF(rect))
+        marks.append((bib, mapped, p.opacity(), mapped.height()))
+        drawing_plate = True
+        try:
+            return plate(p, rect, bib, out)
+        finally:
+            drawing_plate = False
+
+    monkeypatch.setattr(t, "text", record_text)
+    monkeypatch.setattr(t, "plate", record_plate)
+    return marks
+
+
+def marks_at(w, clock, marks, ms: float) -> list[tuple[str, QRectF, float, float]]:
+    clock.advance(ms - clock.now())
+    marks.clear()
+    w.grab()
+    return list(marks)
+
+
+def mark(seen, s: str) -> tuple[QRectF, float]:
+    """Where ``s`` is drawn whole, and its size: the one mark of it at full opacity."""
+    found = [(r, size) for m, r, op, size in seen if m == s and op == 1.0]
+    assert len(found) == 1, (s, found)
+    return found[0]
+
+
+def between(a: float, b: float, x: float) -> bool:
+    return min(a, b) + 1 < x < max(a, b) - 1
+
+
+def rest_ms() -> float:
+    from madtracker.board import pages
+
+    return pages.ELIM_LIFT_MS + scorebug.REORDER_MS + 10
+
+
+def at_rest_as_fresh(qtbot, w, data: P.Elimination, label: str = "bibs_names") -> None:
+    """The board at rest is the page a fresh feed of ``data`` draws, the bell's news still fresh."""
+    fresh = render(qtbot, "elimination", copy.deepcopy(data), label=label)
+    fresh.pages["elimination"].fresh = w.pages["elimination"].fresh
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+
+@pytest.mark.parametrize("label", ["bibs_names", "names", "bibs"])
+def test_the_rider_put_out_lifts_then_travels_to_the_red_card(qtbot, monkeypatch, label):
+    """The rider's plate, or name without one, is drawn in the grid
+    through the lift, between the grid and the red card mid-travel,
+    growing as it goes, and on the red card at rest."""
+    from madtracker.board import pages
+
+    marks = record_marks(monkeypatch)
+    before = elimination(9)
+    data = put_out(before, 6)
+    going = before.remaining[6]
+    look = going.names[0] if label == "names" else going.bibs[0]
+    w, clock = eliminating(qtbot, before, label)
+    page = w.pages["elimination"]
+    w.set_layout("elimination", data)
+    assert page.moving_now()
+    cell, cell_size = mark(marks_at(w, clock, marks, pages.ELIM_LIFT_MS - 10), look)
+    mid_ms = pages.ELIM_LIFT_MS + scorebug.REORDER_MS * 0.2
+    mid = [(r, size) for s, r, op, size in marks_at(w, clock, marks, mid_ms) if s == look and op]
+    card, card_size = mark(marks_at(w, clock, marks, rest_ms()), look)
+    assert not page.moving_now()
+    assert mid
+    for r, size in mid:
+        assert between(cell.center().x(), card.center().x(), r.center().x()), r
+        assert between(cell.center().y(), card.center().y(), r.center().y()), r
+        assert between(cell_size, card_size, size), (cell_size, size, card_size)
+
+
+def test_a_remaining_rider_slides_to_its_new_place_while_the_shape_holds(qtbot, monkeypatch):
+    """Nine rows to eight keep two columns of one row size, so the riders
+    after the one put out slide up and over to their new places."""
+    from madtracker.board import pages
+
+    marks = record_marks(monkeypatch)
+    before = elimination(9)
+    data = put_out(before, 2)
+    w, clock = eliminating(qtbot, before)
+    page = w.pages["elimination"]
+    old_shape = page._cells(before.remaining, *page._areas(page.margin_rect())[::2])[0]
+    new_shape = page._cells(data.remaining, *page._areas(page.margin_rect())[::2])[0]
+    assert old_shape == new_shape
+    w.set_layout("elimination", data)
+    moved = name(4)
+    old = mark(marks_at(w, clock, marks, 0), moved)[0]
+    mid = mark(marks_at(w, clock, marks, pages.ELIM_LIFT_MS + scorebug.REORDER_MS / 4), moved)[0]
+    new = mark(marks_at(w, clock, marks, rest_ms()), moved)[0]
+    assert old.topLeft() != new.topLeft()
+    assert between(old.y(), new.y(), mid.y()) or between(old.x(), new.x(), mid.x())
+    assert mid.size() == old.size() == new.size()
+
+
+def test_the_count_turns_to_the_new_number_as_the_card_lands(qtbot, monkeypatch):
+    from madtracker.board import pages
+
+    looks = record_looks(monkeypatch)
+    before = elimination(9)
+    w, clock = eliminating(qtbot, before)
+    w.set_layout("elimination", put_out(before, 6))
+    lands = pages.ELIM_LIFT_MS + scorebug.REORDER_MS
+
+    def count(ms: float) -> dict[str, float]:
+        clock.advance(ms - clock.now())
+        looks.clear()
+        w.grab()
+        return {s: op for s, op, _dx in looks if s in ("9", "8")}
+
+    assert count(10) == {"9": 1.0, "8": 0.0}
+    assert count(lands - pages.ELIM_COUNT_MS - 1) == {"9": 1.0, "8": 0.0}
+    halfway = count(lands - pages.ELIM_COUNT_MS / 2)
+    assert 0 < halfway["9"] < 1 and 0 < halfway["8"] < 1
+    assert count(lands + 10) == {"8": 1.0}
+
+
+@pytest.mark.parametrize("label", ["bibs_names", "names", "bibs"])
+@pytest.mark.parametrize(
+    ("n", "i"), [(9, 6), (5, 3), (7, 2)], ids=["rows", "cards", "rows-to-cards"]
+)
+def test_the_move_rests_as_a_fresh_page(qtbot, n, i, label):
+    before = elimination(n)
+    data = put_out(before, i)
+    w, clock = eliminating(qtbot, before, label)
+    w.set_layout("elimination", data)
+    for ms in (100, 300, 500):
+        clock.advance(ms - clock.now())
+        w.grab()
+    clock.advance(rest_ms() - clock.now())
+    assert not w.pages["elimination"].moving_now()
+    at_rest_as_fresh(qtbot, w, data, label)
+
+
+def test_a_change_of_shape_crossfades_the_riders_still_in(qtbot, monkeypatch):
+    """Seven rows to six cards: the riders still in fade from the rows to
+    the cards in place, never sliding, and rest as the cards."""
+    from madtracker.board import pages
+
+    marks = record_marks(monkeypatch)
+    before = elimination(7)
+    data = put_out(before, 2)
+    w, clock = eliminating(qtbot, before)
+    page = w.pages["elimination"]
+    old_shape = page._cells(before.remaining, *page._areas(page.margin_rect())[::2])[0]
+    new_shape = page._cells(data.remaining, *page._areas(page.margin_rect())[::2])[0]
+    assert old_shape[0] == "rows" and new_shape[0] == "cards"
+    w.set_layout("elimination", data)
+    stays = name(0)
+    row = mark(marks_at(w, clock, marks, 0), stays)[0]
+    seen = marks_at(w, clock, marks, pages.ELIM_LIFT_MS + scorebug.REORDER_MS / 4)
+    card = mark(marks_at(w, clock, marks, rest_ms()), stays)[0]
+    fading = sorted(((r, op) for s, r, op, _size in seen if s == stays), key=lambda m: m[1])
+    assert len(fading) == 2 and all(0 < op < 1 for _r, op in fading)
+    assert {(r.topLeft().toTuple()) for r, _op in fading} == {
+        row.topLeft().toTuple(),
+        card.topLeft().toTuple(),
+    }
+    at_rest_as_fresh(qtbot, w, data)
+
+
+def test_an_undo_of_the_rider_put_out_shows_at_once(qtbot):
+    before = elimination(9)
+    w, clock = eliminating(qtbot, before)
+    page = w.pages["elimination"]
+    w.set_layout("elimination", put_out(before, 6))
+    clock.advance(200)
+    w.grab()
+    w.set_layout("elimination", copy.deepcopy(before))
+    assert not page.moving_now()
+    at_rest_as_fresh(qtbot, w, before)
+    assert not page.fresh
+
+
+def test_a_second_rider_out_mid_move_settles_the_first_and_plays(qtbot, monkeypatch):
+    """The first rider is on the red card at once, fading as the second
+    arrives, and the board rests as the page after both."""
+    from madtracker.board import pages
+
+    marks = record_marks(monkeypatch)
+    before = elimination(9)
+    first = put_out(before, 6)
+    second = put_out(first, 1)
+    bib = first.last_eliminated.bibs[0]
+    render(qtbot, "elimination", copy.deepcopy(first))
+    card = mark(marks, bib)[0]
+    w, clock = eliminating(qtbot, before)
+    page = w.pages["elimination"]
+    w.set_layout("elimination", first)
+    clock.advance(pages.ELIM_LIFT_MS + 100)
+    w.grab()
+    assert page.moving_now()
+    w.set_layout("elimination", second)
+    assert page.moving_now()
+    seen = marks_at(w, clock, marks, clock.now() + 10)
+    assert [r for s, r, op, _size in seen if s == bib and op] == [card]
+    assert second.last_eliminated.bibs[0] in [s for s, *_ in seen]
+    clock.advance(rest_ms())
+    at_rest_as_fresh(qtbot, w, second)
+
+
+def test_the_same_payload_again_leaves_the_move_alone(qtbot):
+    from madtracker.board import pages
+
+    before = elimination(9)
+    data = put_out(before, 6)
+    w, clock = eliminating(qtbot, before)
+    page = w.pages["elimination"]
+    w.set_layout("elimination", data)
+    clock.advance(pages.ELIM_LIFT_MS + 50)
+    w.set_layout("elimination", copy.deepcopy(data))
+    assert page.moving_now()
+    w.set_rider_label("names")
+    assert not page.moving_now()
+
+
+def test_headless_the_rider_put_out_shows_at_once(qtbot):
+    before = elimination(9)
+    w = render(qtbot, "elimination", before)
+    data = put_out(before, 6)
+    w.set_layout("elimination", data)
+    assert not w.pages["elimination"].moving_now()
+    at_rest_as_fresh(qtbot, w, data)
+
+
+def test_the_bells_news_still_lasts_its_five_seconds_from_the_entry(qtbot, drawn):
+    from madtracker.board.window import ScoreboardWindow
+
+    before = elimination(9)
+    w, clock = eliminating(qtbot, before)
+    page = w.pages["elimination"]
+    w.set_layout("elimination", put_out(before, 6))
+    assert w._highlight.isActive()
+    assert w._highlight.interval() == ScoreboardWindow.ELIMINATION_HIGHLIGHT_MS == 5000
+    for ms in (100, 400, rest_ms()):
+        clock.advance(ms - clock.now())
+        drawn.clear()
+        w.grab()
+        assert "ELIMINATED" in strings(drawn) and "LAST OUT" not in strings(drawn)
+    assert w._highlight.isActive() and w._highlight.remainingTime() > 4000
+    w._settle_elimination()
+    drawn.clear()
+    w.grab()
+    assert "LAST OUT" in strings(drawn) and not page.moving_now()

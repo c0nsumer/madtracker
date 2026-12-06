@@ -8,6 +8,7 @@ knows how standings are computed.
 
 import copy
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import NamedTuple
@@ -28,7 +29,15 @@ from PySide6.QtWidgets import QWidget
 
 from madtracker.board import rotation, scorebug, team_rows
 from madtracker.board import theme as t
-from madtracker.board.motion import Clock, Ticker, ease_back, ease_in, ease_out, phase
+from madtracker.board.motion import (
+    Clock,
+    Ticker,
+    ease_back,
+    ease_in,
+    ease_in_out,
+    ease_out,
+    phase,
+)
 from madtracker.board.payloads import (
     Between,
     Elimination,
@@ -976,15 +985,10 @@ def caps_top(line: QRectF, f: QFont) -> float:
     return line.center().y() + (fm.ascent() - fm.descent()) / 2 - fm.capHeight()
 
 
-def plate_grid(p: QPainter, area: QRectF, bibs: list[str], u: float) -> None:
-    """Bibs as a grid of plates as big as the area allows, for the bibs-only board.
-
-    A venue that shows bibs only is saying the number is everything;
-    rows sized for a name would leave a small plate beside empty space.
-    """
-    n = len(bibs)
+def plate_grid_rects(area: QRectF, n: int, u: float) -> list[QRectF]:
+    """Where ``plate_grid`` puts ``n`` plates in ``area``, in order."""
     if not n:
-        return
+        return []
     gap = 28 * u
     best = (0.0, 1)
     for cols in range(1, 9):
@@ -1000,9 +1004,90 @@ def plate_grid(p: QPainter, area: QRectF, bibs: list[str], u: float) -> None:
     # Centered across the area, so a grid narrower than the page sits
     # under the title rather than leaving the right half empty.
     x0 = area.x() + (area.width() - cols * pw - (cols - 1) * gap) / 2
-    for i, bib in enumerate(bibs):
+    out = []
+    for i in range(n):
         r, c = divmod(i, cols)
-        t.plate(p, QRectF(x0 + c * (pw + gap), area.y() + r * (ph + gap), pw, ph), bib)
+        out.append(QRectF(x0 + c * (pw + gap), area.y() + r * (ph + gap), pw, ph))
+    return out
+
+
+def plate_grid(p: QPainter, area: QRectF, bibs: list[str], u: float) -> None:
+    """Bibs as a grid of plates as big as the area allows, for the bibs-only board.
+
+    A venue that shows bibs only is saying the number is everything;
+    rows sized for a name would leave a small plate beside empty space.
+    """
+    for rect, bib in zip(plate_grid_rects(area, len(bibs), u), bibs, strict=True):
+        t.plate(p, rect, bib)
+
+
+# The elimination move. The rider put out first lifts in place, washed
+# and edged in the out color for ELIM_LIFT_MS, so the stands see who it
+# is before it moves. It then travels to the red card over the score
+# play's reorder (scorebug.REORDER_MS, with its easing) while the riders
+# still in close the gap, so the board moves at one pace across formats.
+# The count of riders remaining turns to its new number over the
+# travel's last ELIM_COUNT_MS, as the card lands.
+ELIM_LIFT_MS = 150
+ELIM_COUNT_MS = 200
+# The traveling card's drawing gives way from the rider's cell to the
+# red card's over this stretch of the travel, so each reads whole at
+# its own end and the plate between them is never drawn twice faint.
+ELIM_FADE_FROM = 0.25
+ELIM_FADE_SPAN = 0.5
+# The air the lift's wash leaves around a plate on a bibs-only grid,
+# which has no band to wash.
+ELIM_PLATE_AIR = 12
+
+
+def elim_key(e: Entry) -> tuple:
+    """A rider on the Elimination page, the same in every payload of the race."""
+    return tuple(e.bibs), tuple(e.names)
+
+
+def lerp_rect(a: QRectF, b: QRectF, k: float) -> QRectF:
+    return QRectF(
+        a.x() + (b.x() - a.x()) * k,
+        a.y() + (b.y() - a.y()) * k,
+        a.width() + (b.width() - a.width()) * k,
+        a.height() + (b.height() - a.height()) * k,
+    )
+
+
+class Cell(NamedTuple):
+    """A rider still in as the grid draws them, and the look the move carries to the red card.
+
+    ``rect`` is the rider's band, or the plate itself on a bibs-only
+    grid (``band`` False). The look is the plate's middle and height
+    when the rider shows a plate (``bib``), else the name's middle and
+    type size.
+    """
+
+    key: tuple
+    rect: QRectF
+    band: bool
+    content: Callable[[QPainter], None]
+    anchor: QPointF
+    size: float
+    bib: str | None
+
+
+@dataclass
+class ElimMove:
+    """One rider put out, moving from the grid to the red card."""
+
+    start: float
+    before: Elimination
+    out: tuple
+    # Whether the card the move replaces was drawn fresh, so it fades out
+    # as the stands last saw it.
+    fresh: bool
+    # The rider label and size the move began at; a change of either
+    # shows the page at rest at once.
+    look: tuple
+    # Both lists' cells and the red card's look, worked out on the first
+    # frame, so a frame measures nothing.
+    layout: tuple | None = None
 
 
 class EliminationPage(Page):
@@ -1014,44 +1099,190 @@ class EliminationPage(Page):
     is a rider row (design section 10): the riders still in have no
     bar, since an elimination has no leader, so their names and plates
     have its room; the last-out card's bar is the out color, the one bar
-    on the page.
+    on the page. With a clock, a rider put out moves from the grid to the
+    red card (``_move_for``); every other change shows at once.
     """
 
     fresh = True
 
-    def paint(self, p: QPainter, area: QRectF) -> None:
-        d: Elimination = self.data
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._ticker = Ticker(self, self._busy)
+        self._move: ElimMove | None = None
+        # Whether the last-out card on screen was drawn fresh: the window
+        # sets ``fresh`` for the next payload before the page sees it.
+        self._shown_fresh = False
+
+    def now(self) -> float:
+        return self.clock.now() if self.clock is not None else 0.0
+
+    def set_data(self, data, prev=None) -> None:
+        if self.moving_now() and data == self.data:
+            # The same payload pushed again leaves the move alone.
+            super().set_data(data, prev)
+            return
+        self._move = self._move_for(data, prev, self.now())
+        super().set_data(data, prev)
+        if self._move is not None:
+            self._ticker.poke()
+
+    def stop_motion(self) -> None:
+        self._move = None
+
+    def _look(self) -> tuple:
+        return self.rider_label, self.u, self.width(), self.height()
+
+    def _move_for(self, data: Elimination, prev, now: float) -> ElimMove | None:
+        """The move from ``prev`` to ``data``, when one rider was just put out.
+
+        Only for the same race, with exactly one rider more out, that
+        rider the new last out and every other rider unchanged, and a
+        last-out card already on screen to replace. The last rider left
+        is the race's end, so it shows at once. Anything else (an Undo, a
+        status, a correction) shows at once too.
+        """
+        if self.clock is None or not isinstance(prev, Elimination):
+            return None
+        last, was = data.last_eliminated, prev.last_eliminated
+        if prev.header.race_id != data.header.race_id or last is None or was is None:
+            return None
+        if len(data.remaining) < 2 or data.eliminated != [*prev.eliminated, was]:
+            return None
+        out = elim_key(last)
+        if [e for e in prev.remaining if e == last] != [last]:
+            return None
+        if [e for e in prev.remaining if elim_key(e) != out] != data.remaining:
+            return None
+        return ElimMove(now, prev, out, self._shown_fresh, self._look())
+
+    def moving_now(self) -> bool:
+        """Whether a rider put out is moving to the red card."""
+        m = self._move
+        if m is None or self.clock is None:
+            return False
+        if (
+            self.clock.now() - m.start >= ELIM_LIFT_MS + scorebug.REORDER_MS
+            or m.look != self._look()
+        ):
+            self._move = None
+            return False
+        return True
+
+    def _busy(self) -> bool:
+        return self.isVisible() and self.moving_now()
+
+    def _areas(self, area: QRectF) -> tuple[QRectF, QRectF, float]:
+        """The riders still in, the side column, and where the riders' cells start."""
         u = self.u
         side_w = min(SIDE_W * u, area.width() * SIDE_SHARE)
         gap = SIDE_GAP * u
         grid = QRectF(area.x(), area.y(), area.width() - side_w - gap, area.height())
         side = QRectF(grid.right() + gap, area.y(), side_w, area.height())
+        return grid, side, grid.y() + 64 * u
 
+    def paint(self, p: QPainter, area: QRectF) -> None:
+        d: Elimination = self.data
+        grid, side, top = self._areas(area)
         self.section_label(p, grid.x(), grid.y(), "Still racing")
-        n = len(d.remaining)
-        top = grid.y() + 64 * u
-        if self.bibs_only and all(e.bibs for e in d.remaining):
-            room = QRectF(grid.x(), top, grid.width(), grid.bottom() - top)
-            plate_grid(p, room, [e.bibs[0] for e in d.remaining], u)
-            self._side(p, side, n)
-            return
+        if self.moving_now():
+            self._paint_move(p, grid, side, top, self.clock.now() - self._move.start)
+        else:
+            for cell in self._cells(d.remaining, grid, top)[1]:
+                self._draw_cell(p, cell)
+            self._side(p, side, len(d.remaining))
+        self._shown_fresh = self.fresh
+
+    def _draw_cell(self, p: QPainter, cell: Cell) -> None:
+        if cell.band:
+            team_rows.paint_band(p, cell.rect, None, self.u)
+        cell.content(p)
+
+    def _cells(self, entries: list[Entry], grid: QRectF, top: float) -> tuple[tuple, list[Cell]]:
+        """The riders still in as cells, and the layout's shape.
+
+        Two lists of one shape draw each rider alike, so a move slides
+        their cells; a list of another shape is drawn anew.
+        """
+        u = self.u
+        n = len(entries)
+        room = QRectF(grid.x(), top, grid.width(), grid.bottom() - top)
+        if self.bibs_only and all(e.bibs for e in entries):
+            rects = plate_grid_rects(room, n, u)
+            cells = [
+                Cell(
+                    elim_key(e),
+                    r,
+                    False,
+                    lambda p, r=r, bib=e.bibs[0]: t.plate(p, r, bib),
+                    r.center(),
+                    r.height(),
+                    e.bibs[0],
+                )
+                for r, e in zip(rects, entries, strict=True)
+            ]
+            shape = ("plates", rects[0].size() if rects else None, len({r.x() for r in rects}))
+            return shape, cells
         if n > CARDS_UP_TO:
             # Cards narrow enough for a big field put names under the
             # floor; it opens as two columns of start-list rows instead.
-            self._rows(p, QRectF(grid.x(), top, grid.width(), grid.bottom() - top))
-            self._side(p, side, n)
-            return
+            return self._row_cells(entries, room)
+        return self._card_cells(entries, grid, top)
+
+    def _row_cells(self, entries: list[Entry], room: QRectF) -> tuple[tuple, list[Cell]]:
+        """The riders still in as columns of rider rows, for a big field (``entry_rows``)."""
+        u = self.u
+        cols = max(2, self.list_columns(len(entries), room.height()))
+        gap = LIST_COL_GAP * u
+        per_col, pitch, size, inner, pad = self.rows_geometry(
+            room, len(entries), cols, name_cap=ROW_NAME_PX
+        )
+        col_w = (room.width() - gap * (cols - 1)) / cols
+        band_h = inner.height() + pad[1] - pad[3]
+        entries = entries[: per_col * cols]
+        scale = self.entry_scale(entries, inner, size)
+        cells = []
+        for i, entry in enumerate(entries):
+            c, r = divmod(i, per_col)
+            row = QRectF(room.x() + c * (col_w + gap), room.y() + r * pitch, col_w, band_h)
+            body = row.adjusted(*pad)
+
+            def content(p: QPainter, body=body, entry=entry) -> None:
+                self.entry_line(p, body, entry, size, scale=scale)
+
+            cells.append(
+                Cell(elim_key(entry), row, True, content, *self._row_look(body, entry, size, scale))
+            )
+        return ("rows", cols, col_w, band_h, size, scale), cells
+
+    def _row_look(self, body: QRectF, entry: Entry, size: float, scale: float):
+        """A rider row's plate, or its name without one: middle, size, and bib."""
+        h = body.height()
+        if self.show_bibs and entry.bibs and not entry.color:
+            ph = self.plate_height(h)
+            r = QRectF(body.x(), body.y() + (h - ph) / 2, t.plate_width(ph), ph)
+            return r.center(), ph, entry.bibs[0]
+        r, s, f, _kind = self.entry_texts(body, entry, size, True, scale)[-1]
+        shown = t.fit_name(s, r.width(), f)
+        return QPointF(r.x() + t.text_width(shown, f) / 2, r.center().y()), f.pixelSize(), None
+
+    def _card_cells(
+        self, entries: list[Entry], grid: QRectF, top: float
+    ) -> tuple[tuple, list[Cell]]:
+        """The riders still in as cards, for six or fewer."""
+        u = self.u
+        n = len(entries)
         room_h = grid.bottom() - top
         cols, cw, ch = self.cards(grid.width(), room_h, n)
         cg = CARD_GAP * u
         # The last few riders are the race's climax: their cards grow.
         final = n <= 4
-        names = [e.names[0] if e.names and not self.bibs_only else "" for e in d.remaining]
+        names = [e.names[0] if e.names and not self.bibs_only else "" for e in entries]
         block_px = min((88 if final else 52) * u, ch * 0.26)
         card_px = min((64 if final else 36) * u, ch * 0.15)
         # Every card has one geometry, worked out on one card at the
         # origin, its content centered, so every card reads the same.
         axis = cw / 2
+        ph = 0.0
         if self.show_bibs:
             name_rect = QRectF(16 * u, ch * 0.64, cw - 32 * u, ch * 0.28)
             f = t.font(card_px, t.SEMI)
@@ -1071,7 +1302,8 @@ class EliminationPage(Page):
         else:
             inner = QRectF(16 * u, 10 * u, cw - 32 * u, ch - 20 * u)
             scale = self.block_scale(names, inner, block_px)
-        for i, entry in enumerate(d.remaining):
+        cells = []
+        for i, entry in enumerate(entries):
             r, c = divmod(i, cols)
             x = grid.x() + c * (cw + cg)
             if n == 3 and cols == 2 and i == 2:
@@ -1079,26 +1311,30 @@ class EliminationPage(Page):
                 # between the two, so the three read as one group.
                 x = grid.x() + (grid.width() - cw) / 2
             card = QRectF(x, top + r * (ch + cg), cw, ch)
-            team_rows.paint_band(p, card, None, u)
             at = card.topLeft()
             name = names[i]
             if not self.show_bibs:
-                self.name_block(
-                    p,
-                    inner.translated(at),
-                    name,
-                    block_px,
-                    scale=scale,
-                )
-                continue
-            pw = t.plate_width(ph)
-            bib = entry.bibs[0] if entry.bibs else ""
-            t.plate(p, QRectF(card.x() + axis - pw / 2, card.y() + plate_top, pw, ph), bib)
-            line = name_rect.translated(at)
-            f = t.scaled(t.font(card_px, t.SEMI), scale)
-            shown = t.fit_name(name, line.width(), f)
-            self.card_line(p, line, shown, f, t.TEXT)
-        self._side(p, side, n)
+                rect = inner.translated(at)
+
+                def content(p: QPainter, rect=rect, name=name) -> None:
+                    self.name_block(p, rect, name, block_px, scale=scale)
+
+                look = (rect.center(), block_px * scale, None)
+            else:
+                pw = t.plate_width(ph)
+                bib = entry.bibs[0] if entry.bibs else ""
+                plate = QRectF(card.x() + axis - pw / 2, card.y() + plate_top, pw, ph)
+                line = name_rect.translated(at)
+
+                def content(p: QPainter, plate=plate, bib=bib, line=line, name=name) -> None:
+                    t.plate(p, plate, bib)
+                    f = t.scaled(t.font(card_px, t.SEMI), scale)
+                    shown = t.fit_name(name, line.width(), f)
+                    self.card_line(p, line, shown, f, t.TEXT)
+
+                look = (plate.center(), ph, bib)
+            cells.append(Cell(elim_key(entry), card, True, content, *look))
+        return ("cards", cols, cw, ch, scale, ph, block_px, card_px), cells
 
     def cards(self, width: float, height: float, n: int) -> tuple[int, float, float]:
         """The columns, card width, and card height for ``n`` cards in ``width`` by ``height``.
@@ -1137,64 +1373,93 @@ class EliminationPage(Page):
         unit = t.plate_width(1.0)
         return max(0.0, min(ch * 0.46, PLATE_CAP * u, (cw - 48 * u) / unit))
 
-    def _rows(self, p: QPainter, area: QRectF) -> None:
-        """The riders still in as columns of rider rows, for a big field."""
-        d: Elimination = self.data
-        cols = max(2, self.list_columns(len(d.remaining), area.height()))
-        self.entry_rows(p, area, d.remaining, cols, name_cap=ROW_NAME_PX)
-
     def _side(self, p: QPainter, side: QRectF, n: int) -> None:
         """The side column: who just went, how many are left, who went before."""
         d: Elimination = self.data
-        u = self.u
-        side_w = side.width()
         y = side.y()
         if d.last_eliminated is not None:
-            fresh = self.fresh
-            self.section_label(
-                p, side.x(), y, "Eliminated" if fresh else "Last out", t.OUT if fresh else t.MUTED
-            )
-            card = QRectF(side.x(), y + 56 * u, side_w, 330 * u)
-            team_rows.paint_band(
-                p,
-                card,
-                t.OUT.name(),
-                u,
-                slant=t.SLANT,
-                texture=self.texture,
-                dpr=self.devicePixelRatioF(),
-            )
-            if fresh:
-                # The bell's news: the card washed and edged in the out
-                # color for a few seconds.
-                p.save()
-                p.setBrush(t.OUT_SOFT)
-                p.setPen(QPen(t.OUT, 4 * u))
-                p.drawPath(team_rows.band_shape(card.adjusted(2 * u, 2 * u, -2 * u, -2 * u), u))
-                p.restore()
-            out_name = d.last_eliminated.names[0] if d.last_eliminated.names else ""
-            if self.bibs_only:
-                out_name = ""
-            if self.show_bibs:
-                self._last_out_plate(p, card, out_name)
-            else:
-                inner = card.adjusted(32 * u, 40 * u, -CARD_PAD * u, -40 * u)
-                # 76 px of Inter has the capitals of the 84 px this card was
-                # designed at, and lets a 17-letter last name such as
-                # Featherstonehaugh stay whole above the floor beside the bar.
-                out_px = 76 * u
-                f = t.font(out_px, t.BOLD)
-                first = t.stacked_lines(inner, f, 2)[0]
-                axis = self.card_axis(card, caps_top(first, f), inner.right())
-                scale = self.block_scale([out_name], inner, out_px, card)
-                self.name_block(p, inner, out_name, out_px, scale=scale, card=card, axis=axis)
-            y = card.bottom() + 56 * u
+            self._out_label(p, side)
+            card = self._out_card_rect(side)
+            self._out_card(p, card, d.last_eliminated, self.fresh)
+            y = card.bottom() + 56 * self.u
         self._remaining(p, side, y, n)
 
-    def _last_out_plate(self, p: QPainter, card: QRectF, name: str) -> None:
+    def _out_label(self, p: QPainter, side: QRectF) -> None:
+        fresh = self.fresh
+        self.section_label(
+            p,
+            side.x(),
+            side.y(),
+            "Eliminated" if fresh else "Last out",
+            t.OUT if fresh else t.MUTED,
+        )
+
+    def _out_card_rect(self, side: QRectF) -> QRectF:
         u = self.u
-        bibs = self.data.last_eliminated.bibs
-        bib = bibs[0] if bibs else ""
+        return QRectF(side.x(), side.y() + 56 * u, side.width(), 330 * u)
+
+    def _out_card(self, p: QPainter, card: QRectF, entry: Entry, fresh: bool) -> None:
+        """The last-out card for ``entry``: the out color's bar, and its wash while ``fresh``."""
+        team_rows.paint_band(
+            p,
+            card,
+            t.OUT.name(),
+            self.u,
+            slant=t.SLANT,
+            texture=self.texture,
+            dpr=self.devicePixelRatioF(),
+        )
+        if fresh:
+            # The bell's news: the card washed and edged in the out
+            # color for a few seconds.
+            self._wash(p, card)
+        self._card_content(p, card, entry)
+
+    def _wash(self, p: QPainter, rect: QRectF) -> None:
+        u = self.u
+        p.save()
+        p.setBrush(t.OUT_SOFT)
+        p.setPen(QPen(t.OUT, 4 * u))
+        p.drawPath(team_rows.band_shape(rect.adjusted(2 * u, 2 * u, -2 * u, -2 * u), u))
+        p.restore()
+
+    def _out_name(self, entry: Entry) -> str:
+        return "" if self.bibs_only or not entry.names else entry.names[0]
+
+    def _card_names(self, card: QRectF, name: str) -> tuple[QRectF, float, float, float]:
+        """A names-only card's name block: its rect, type, axis, and scale."""
+        u = self.u
+        inner = card.adjusted(32 * u, 40 * u, -CARD_PAD * u, -40 * u)
+        # 76 px of Inter has the capitals of the 84 px this card was
+        # designed at, and lets a 17-letter last name such as
+        # Featherstonehaugh stay whole above the floor beside the bar.
+        out_px = 76 * u
+        f = t.font(out_px, t.BOLD)
+        first = t.stacked_lines(inner, f, 2)[0]
+        axis = self.card_axis(card, caps_top(first, f), inner.right())
+        scale = self.block_scale([name], inner, out_px, card)
+        return inner, out_px, axis, scale
+
+    def _card_content(self, p: QPainter, card: QRectF, entry: Entry) -> None:
+        name = self._out_name(entry)
+        if self.show_bibs:
+            self._last_out_plate(p, card, name, entry.bibs[0] if entry.bibs else "")
+            return
+        inner, out_px, axis, scale = self._card_names(card, name)
+        self.name_block(p, inner, name, out_px, scale=scale, card=card, axis=axis)
+
+    def _card_look(self, card: QRectF, entry: Entry) -> tuple[QPointF, float, str | None]:
+        """The last-out card's plate, or its name without one: middle, size, and bib."""
+        name = self._out_name(entry)
+        if self.show_bibs:
+            plate, _axis = self._out_plate(card, name)
+            return plate.center(), plate.height(), entry.bibs[0] if entry.bibs else ""
+        inner, out_px, axis, scale = self._card_names(card, name)
+        return QPointF(axis, inner.center().y()), out_px * scale, None
+
+    def _out_plate(self, card: QRectF, name: str) -> tuple[QRectF, float]:
+        """The last-out card's plate and the axis its content centers on."""
+        u = self.u
         right = card.right() - 24 * u
         unit = t.plate_width(1.0)
         if not name:
@@ -1204,12 +1469,18 @@ class EliminationPage(Page):
             pw = t.plate_width(ph)
             top = card.center().y() - ph / 2
             axis = self.card_axis(card, top, right)
-            t.plate(p, QRectF(axis - pw / 2, top, pw, ph), bib)
-            return
+            return QRectF(axis - pw / 2, top, pw, ph), axis
         ph = min(150 * u, (right - team_rows.bar_clear(card, card.y() + 44 * u, u)) / unit)
         pw = t.plate_width(ph)
         axis = self.card_axis(card, card.y() + 44 * u, right)
-        t.plate(p, QRectF(axis - pw / 2, card.y() + 44 * u, pw, ph), bib)
+        return QRectF(axis - pw / 2, card.y() + 44 * u, pw, ph), axis
+
+    def _last_out_plate(self, p: QPainter, card: QRectF, name: str, bib: str) -> None:
+        u = self.u
+        plate, axis = self._out_plate(card, name)
+        t.plate(p, plate, bib)
+        if not name:
+            return
         rect = QRectF(card.x() + 24 * u, card.y() + 220 * u, card.width() - 48 * u, 80 * u)
         f = t.font(50 * u, t.BOLD)
         f = t.scaled(f, self.names_scale([name], self.line_room(rect, f, card), 50 * u))
@@ -1219,52 +1490,268 @@ class EliminationPage(Page):
     def _remaining(self, p: QPainter, side: QRectF, y: float, n: int) -> None:
         """How many are left, then who went before the last one out."""
         d: Elimination = self.data
-        u = self.u
-        side_w = side.width()
+        self._count(p, side, y, n)
+        y += 140 * self.u
+        if not d.eliminated:
+            return
+        self.section_label(p, side.x(), y, "Out earlier")
+        for _key, rect, entry in self._earlier(side, y + 52 * self.u, d.eliminated):
+            self._earlier_one(p, rect, entry)
+
+    def _count(self, p: QPainter, side: QRectF, y: float, n: int) -> None:
+        w = self._count_figure(p, side, y, n)
+        self._count_words(p, side, y, n, w)
+
+    def _count_font(self) -> QFont:
         # Below the eliminated rider in size: the news is who went, not
         # how many stay.
-        big = t.font(96 * u, t.HEAVY)
-        w = t.text(p, QRectF(side.x(), y, side_w, 110 * u), str(n), big, t.ACCENT)
+        return t.font(96 * self.u, t.HEAVY)
+
+    def _count_figure(self, p: QPainter, side: QRectF, y: float, n: int) -> float:
+        """The count's figure; returns its width."""
+        rect = QRectF(side.x(), y, side.width(), 110 * self.u)
+        return t.text(p, rect, str(n), self._count_font(), t.ACCENT)
+
+    def _count_words(self, p: QPainter, side: QRectF, y: float, n: int, w: float) -> None:
+        """The words after a figure ``w`` wide."""
+        u = self.u
         t.text(
             p,
-            QRectF(side.x() + w + 24 * u, y + 20 * u, side_w - w, 80 * u),
+            QRectF(side.x() + w + 24 * u, y + 20 * u, side.width() - w, 80 * u),
             "riders remaining" if n != 1 else "rider remaining",
             t.font(40 * u, t.SEMI),
             t.TEXT,
         )
-        y += 140 * u
-        if not d.eliminated:
-            return
-        self.section_label(p, side.x(), y, "Out earlier")
-        y += 52 * u
+
+    def _earlier(
+        self, side: QRectF, y: float, eliminated: list[Entry]
+    ) -> list[tuple[tuple, QRectF, Entry]]:
+        """Where each rider out before the last one stands, newest first, while the column holds them."""
+        u = self.u
+        out = []
         if not self.show_bibs:
             # Names, newest first, one a line, dimmed like the plates.
             lh = 50 * u
-            names = [e.names[0] if e.names else "" for e in reversed(d.eliminated)]
-            # Already at the board's minimum: a long name is initialed by
-            # fit_name, never shrunk under it.
-            f = t.font(t.MIN_PX * u, t.SEMI)
-            for name in names:
+            for e in reversed(eliminated):
                 if y + lh > side.bottom():
                     break
-                t.text(p, QRectF(side.x(), y, side_w, lh), t.fit_name(name, side_w, f), f, t.MUTED)
+                out.append((elim_key(e), QRectF(side.x(), y, side.width(), lh), e))
                 y += lh
-            return
+            return out
         # The chips are small by role, not by type: their digits stay at
         # the board's minimum size. They wrap onto as many rows as the
         # column holds, so a long Elimination shows more than its last few.
         ph = 72 * u
         gap = 16 * u
         x = side.x()
-        for e in reversed(d.eliminated):
+        for e in reversed(eliminated):
             pw = t.plate_width(ph)
             if x + pw > side.right() and x > side.x():
                 x = side.x()
                 y += ph + gap
             if y + ph > side.bottom() or x + pw > side.right():
                 break
-            t.plate(p, QRectF(x, y, pw, ph), e.bibs[0] if e.bibs else "", out=True)
+            out.append((elim_key(e), QRectF(x, y, pw, ph), e))
             x += pw + gap
+        return out
+
+    def _earlier_one(self, p: QPainter, rect: QRectF, e: Entry) -> None:
+        if not self.show_bibs:
+            # Already at the board's minimum: a long name is initialed by
+            # fit_name, never shrunk under it.
+            f = t.font(t.MIN_PX * self.u, t.SEMI)
+            name = e.names[0] if e.names else ""
+            t.text(p, rect, t.fit_name(name, rect.width(), f), f, t.MUTED)
+            return
+        t.plate(p, rect, e.bibs[0] if e.bibs else "", out=True)
+
+    # The move -----------------------------------------------------------
+
+    def _paint_move(self, p: QPainter, grid: QRectF, side: QRectF, top: float, ms: float) -> None:
+        """A frame of the move ``ms`` in: the grid closing, the side turning, the rider traveling."""
+        m: ElimMove = self._move
+        d: Elimination = self.data
+        u = self.u
+        lift = ease_out(phase(ms, 0, ELIM_LIFT_MS))
+        k = ease_out(phase(ms, ELIM_LIFT_MS, scorebug.REORDER_MS))
+        count_at = ELIM_LIFT_MS + scorebug.REORDER_MS - ELIM_COUNT_MS
+        count = ease_in_out(phase(ms, count_at, ELIM_COUNT_MS))
+        card = self._out_card_rect(side)
+        if m.layout is None:
+            m.layout = (
+                *self._cells(m.before.remaining, grid, top),
+                *self._cells(d.remaining, grid, top),
+                self._card_look(card, d.last_eliminated),
+            )
+        old_shape, old, new_shape, new, to_look = m.layout
+        going = next((c for c in old if c.key == m.out), None)
+        if old_shape == new_shape:
+            # One shape: each rider slides from the old place to the new.
+            was = {c.key: c.rect.topLeft() for c in old}
+            for cell in new:
+                p.save()
+                at = was.get(cell.key)
+                if at is None:
+                    p.setOpacity(k)
+                else:
+                    p.translate((at - cell.rect.topLeft()) * (1 - k))
+                self._draw_cell(p, cell)
+                p.restore()
+        else:
+            # Rows to cards, or another column count or cell size: one
+            # shape is never morphed into another, so the list crossfades.
+            p.save()
+            p.setOpacity(1 - k)
+            for cell in old:
+                if cell.key != m.out:
+                    self._draw_cell(p, cell)
+            p.setOpacity(k)
+            for cell in new:
+                self._draw_cell(p, cell)
+            p.restore()
+
+        self._out_label(p, side)
+        p.save()
+        p.setOpacity(1 - k)
+        self._out_card(p, card, m.before.last_eliminated, m.fresh)
+        p.restore()
+        y = card.bottom() + 56 * u
+        # The figure crossfades; the words, the same before and after,
+        # move with its width rather than draw twice.
+        was, now = len(m.before.remaining), len(d.remaining)
+        p.save()
+        p.setOpacity(1 - count)
+        w0 = self._count_figure(p, side, y, was)
+        p.setOpacity(count)
+        w1 = self._count_figure(p, side, y, now)
+        p.restore()
+        self._count_words(p, side, y, now, w0 + (w1 - w0) * count)
+        y += 140 * u
+        self._earlier_move(p, side, y, m.before.eliminated, d.eliminated, k)
+
+        if going is None:
+            # A rider the grid had no room for has no place to travel from.
+            p.save()
+            p.setOpacity(k)
+            self._out_card(p, card, d.last_eliminated, self.fresh)
+            p.restore()
+        else:
+            self._travel(p, going, card, d.last_eliminated, to_look, lift, k)
+
+    def _earlier_move(
+        self,
+        p: QPainter,
+        side: QRectF,
+        y: float,
+        before: list[Entry],
+        after: list[Entry],
+        k: float,
+    ) -> None:
+        """The riders out earlier, moved over one place as the card going away joins them."""
+        if not after:
+            return
+        p.save()
+        if not before:
+            p.setOpacity(k)
+        self.section_label(p, side.x(), y, "Out earlier")
+        p.restore()
+        y += 52 * self.u
+        was = {key: rect for key, rect, _e in self._earlier(side, y, before)}
+        now = self._earlier(side, y, after)
+        for key, rect, e in now:
+            p.save()
+            at = was.get(key)
+            if at is None:
+                # In once the plates beside it have made its room.
+                p.setOpacity(ease_in_out(phase(k, 0.5, 0.5)))
+            else:
+                p.translate((at.topLeft() - rect.topLeft()) * (1 - k))
+            self._earlier_one(p, rect, e)
+            p.restore()
+        stays = {key for key, _r, _e in now}
+        for key, rect, e in self._earlier(side, y, before):
+            if key not in stays:
+                # Pushed past the column's foot: it fades where it stood.
+                p.save()
+                p.setOpacity(1 - k)
+                self._earlier_one(p, rect, e)
+                p.restore()
+
+    def _travel(
+        self,
+        p: QPainter,
+        cell: Cell,
+        card: QRectF,
+        entry: Entry,
+        look: tuple[QPointF, float, str | None],
+        lift: float,
+        k: float,
+    ) -> None:
+        """The rider put out: lifting in place, then carried to the red card.
+
+        The traveling card is drawn at a rect between the cell and the red
+        card. Its plate, or its name without one, grows from the cell's
+        size to the card's; the cell's drawing and the card's are each
+        scaled about it, crossfading over the travel's middle.
+        """
+        u = self.u
+        air = ELIM_PLATE_AIR * u
+        start = cell.rect if cell.band else cell.rect.adjusted(-air, -air, air, air)
+        if k <= 0:
+            # Under the content, as on the red card, so the plate stays white.
+            if cell.band:
+                team_rows.paint_band(p, cell.rect, None, u)
+            p.save()
+            p.setOpacity(lift)
+            self._wash(p, start)
+            p.restore()
+            cell.content(p)
+            return
+        rect = lerp_rect(start, card, k)
+        p.save()
+        if not cell.band:
+            p.setOpacity(k)
+        team_rows.paint_band(p, rect, None, u)
+        p.setOpacity(k)
+        team_rows.paint_band(
+            p,
+            rect,
+            t.OUT.name(),
+            u,
+            slant=t.SLANT * k,
+            texture=self.texture,
+            dpr=self.devicePixelRatioF(),
+        )
+        p.setOpacity(1.0 if self.fresh else 1 - k)
+        self._wash(p, rect)
+        p.restore()
+
+        to, to_size, to_bib = look
+        anchor = cell.anchor + (to - cell.anchor) * k
+        size = cell.size + (to_size - cell.size) * k
+        fade = ease_in_out(phase(k, ELIM_FADE_FROM, ELIM_FADE_SPAN))
+        p.save()
+        p.setClipPath(team_rows.band_shape(rect, u))
+        drawings = (
+            (cell.content, cell.anchor, cell.size, 1 - fade),
+            (partial(self._card_content, card=card, entry=entry), to, to_size, fade),
+        )
+        for draw, at, at_size, opacity in drawings:
+            if opacity <= 0 or at_size <= 0:
+                continue
+            p.save()
+            p.setOpacity(opacity)
+            p.translate(anchor)
+            p.scale(size / at_size, size / at_size)
+            p.translate(-at.x(), -at.y())
+            draw(p)
+            p.restore()
+        if cell.bib is not None and to_bib is not None:
+            # The plate is the rider to the stands: drawn once, whole, at
+            # its size between the two, over both drawings.
+            pw = t.plate_width(size)
+            t.plate(p, QRectF(anchor.x() - pw / 2, anchor.y() - size / 2, pw, size), cell.bib)
+        p.restore()
 
 
 # The most rows a page shows. Sixteen is the most riders a 166 m track
