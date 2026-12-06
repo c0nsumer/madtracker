@@ -6,8 +6,9 @@ comes as either and the scorer must find the rider from either at a
 glance; a team card shows the color and the team's name on one line,
 as a rider card shows its plate and name: its riders are listed in the
 standings beside the cards. The badge is the place a click gave it in the
-sprint being built, just left of the card's buttons so they never
-overlap, or just left of the lap chip when the card has one. The
+sprint being built, just left of the card's buttons on every card, so a
+sprint's badges run down one column and the clicked order reads at a
+glance. The
 actions button is a full-height strip along the card's right edge, a
 target as big as the card allows without stealing the card's own click; it opens the actions on that rider, and so does a
 right-click (or a long press) anywhere on the card, as a second way to
@@ -17,8 +18,9 @@ the strip: a lap is routine in a points race or a madison and
 earns one click, so the menu keeps only the rare actions and each
 action has one place. A rider with laps gained or lost shows them as a
 chip beside the name, because before the finish the rider has no row in
-the result to show them. The chip sits next to the lap buttons it
-belongs with and never moves, so a click for a place does not slide it.
+the result to show them. The chip sits left of the badge's place, which
+it leaves open when the card has no badge, and never moves, so a click
+for a place does not slide it.
 The rest of the card opens no menu on a left click, because that click
 is the entry.
 
@@ -126,6 +128,16 @@ def plate_width(bib: str) -> float:
 
 def badge_side() -> int:
     return round(_line(NAME_PT) * 1.3)
+
+
+def badge_slot() -> int:
+    """The width kept for a place badge beside the buttons: a two-digit pill's.
+
+    A lap chip stands left of it whether or not the card has a badge, so
+    a finish that places a lapped rider 12th never moves the chip.
+    """
+    metrics = QFontMetrics(style.ui_font(NAME_PT - 2, bold=True))
+    return max(badge_side(), metrics.horizontalAdvance("00") + style.SM * 2)
 
 
 def card_want_width(
@@ -498,7 +510,7 @@ class RiderCard(OneClickButton):
         return str(self.card.badge)
 
     def badge_rect(self, width: int | None = None) -> QRect | None:
-        """The place badge, left of the card's buttons, or of the lap chip, so they never overlap.
+        """The place badge, left of the card's buttons on every card, so the badges make one column.
 
         A circle; a pill as tall when the text needs more width ("10").
         A done card's status sits here as a chip, right-aligned where the
@@ -515,11 +527,7 @@ class RiderCard(OneClickButton):
         r = badge_side()
         metrics = QFontMetrics(style.ui_font(NAME_PT - 2, bold=True))
         w = max(r, metrics.horizontalAdvance(self.badge_text()) + style.SM * 2)
-        # The chip belongs with the lap buttons, so it holds the right; the
-        # badge is temporary and gives way, left of the chip. A lap taken
-        # or cleared while a badge shows moves the badge, never the chip.
-        chip = self.chip_rect(width)
-        right = chip.left() if chip is not None else self._dots_left(width)
+        right = self._dots_left(width)
         bx = right - style.SM - w
         by = (self.height() - r) // 2
         return QRect(bx, by, w, r)
@@ -531,16 +539,18 @@ class RiderCard(OneClickButton):
         return lap_words(self.card.laps)
 
     def chip_rect(self, width: int | None = None) -> QRect | None:
-        """The lap chip on the name's line, next to the lap buttons.
+        """The lap chip on the name's line, left of the place the badge takes.
 
-        The name and the badge give way to it, never the chip.
+        The place is kept open for a two-digit badge whether or not the
+        card has one, so the chip stands in one spot through every click
+        and the name gives way to it.
         """
         text = self.chip_text()
         if not text:
             return None
         size = chip_size(text)
         w, h = size.width(), size.height()
-        right = self._dots_left(width) - style.SM
+        right = self._dots_left(width) - style.SM - badge_slot() - style.SM
         line_top = (self.height() - _line(NAME_PT)) // 2
         line_h = _line(NAME_PT)
         return QRect(right - w, line_top + (line_h - h) // 2, w, h)

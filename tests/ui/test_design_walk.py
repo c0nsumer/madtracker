@@ -2860,7 +2860,7 @@ def _settle():
 
 
 def _apart(card, width=None):
-    """Left to right: the name's start, the badge, the chip, the buttons; none over another."""
+    """Left to right: the name's start, the chip, the badge's place, the buttons; none over another."""
     from madtracker.ui import style
 
     chip, badge = card.chip_rect(width), card.badge_rect(width)
@@ -2870,21 +2870,24 @@ def _apart(card, width=None):
     else:
         lead = card._name_left()
     if chip is not None:
-        # The chip's one place: next to the lap buttons.
-        assert chip.right() + 1 + style.SM == dots_left
+        # The chip's one place: left of the badge's, kept open with no badge.
+        assert chip.right() + 1 + style.SM == dots_left - style.SM - cards.badge_slot()
         assert chip.left() > lead
     if badge is not None:
+        # Every badge ends at the buttons, so a sprint's badges make one column.
         assert badge.left() > lead
-        right = chip.left() if chip is not None else dots_left
-        assert badge.right() + 1 + style.SM == right
+        assert badge.right() + 1 + style.SM == dots_left
+        assert badge.width() <= cards.badge_slot()
+        if chip is not None:
+            assert chip.right() < badge.left()
     if width is None and card.laps:
         assert card.lap_down.geometry().left() == dots_left
 
 
 def test_a_lap_chip_holds_its_place_as_a_place_is_clicked_and_recorded(app):
-    """The chip sits next to the lap buttons it belongs with; a place badge
-    is temporary and sits left of it, so a click for a place never slides
-    the chip, through a two-digit badge past the places too."""
+    """The chip sits left of the badge's place by the buttons, kept open
+    with no badge, so a click for a place never slides the chip, through a
+    two-digit badge past the places too."""
     from madtracker.ui import style
 
     c = app
@@ -2908,9 +2911,9 @@ def test_a_lap_chip_holds_its_place_as_a_place_is_clicked_and_recorded(app):
     assert card().badge_text() == "2"
     assert card().chip_rect() == chip
     badge = card().badge_rect()
-    assert badge.right() < chip.left()
-    # With a badge too the name stops short of the badge, left of the chip.
-    assert card()._name_right() == badge.left() - style.SM
+    assert chip.right() < badge.left()
+    # With a badge too the name stops short of the chip.
+    assert card()._name_right() == chip.left() - style.SM
     _apart(card())
     # Taken off, then clicked last: 10th, past the places, a gray two-digit pill.
     click("12")(c)
@@ -2925,9 +2928,9 @@ def test_a_lap_chip_holds_its_place_as_a_place_is_clicked_and_recorded(app):
     assert card().chip_rect() == chip
 
 
-def test_a_lap_taken_mid_sprint_moves_the_badge_and_never_the_chip(app):
-    """The badge is the one that gives way: a lap on a badged card puts the
-    chip in its place by the buttons and the badge left of it."""
+def test_a_lap_taken_mid_sprint_moves_neither_the_badge_nor_the_chip(app):
+    """A lap on a badged card puts the chip in its place left of the badge,
+    and the badge stays by the buttons."""
     from madtracker.ui import style
 
     c = app
@@ -2940,12 +2943,13 @@ def test_a_lap_taken_mid_sprint_moves_the_badge_and_never_the_chip(app):
     card = grid.card_for(eid)
     assert card.chip_rect() is None
     assert card.badge_rect().right() + 1 + style.SM == card._dots_left()
+    badge = card.badge_rect()
     lap("4")(c)
     _settle()
     card = grid.card_for(eid)
-    assert card.badge_text() == "1"
+    assert card.badge_text() == "1" and card.badge_rect() == badge
     _apart(card)
-    assert card.badge_rect().right() < card.chip_rect().left()
+    assert card.chip_rect().right() < badge.left()
 
 
 def test_a_card_without_a_chip_gives_the_name_the_room_it_had(app):
@@ -2988,7 +2992,7 @@ def test_a_team_cards_lap_chip_holds_its_place_as_a_place_is_clicked_and_recorde
     click("Red", "Blue")(c)
     assert card().badge_text() == "2"
     assert card().chip_rect() == chip
-    assert card()._name_right() == card().badge_rect().left() - style.SM
+    assert card()._name_right() == chip.left() - style.SM
     _apart(card())
     record(c)
     _settle()
@@ -3026,7 +3030,7 @@ def grown_madison(c, teams: int) -> None:
 def test_a_big_madisons_lap_chip_holds_its_place_through_two_digit_badges(
     qapp, make_app, teams, size
 ):
-    """A large Madison: a place past 9 is a pill, and it sits left of the chip as a circle does."""
+    """A large Madison: a place past 9 is a pill, and it sits by the buttons, right of the chip, as a circle does."""
     from madtracker.ui.look import apply_look
 
     apply_look(qapp)
@@ -3072,7 +3076,7 @@ def test_a_big_madisons_lap_chip_holds_its_place_through_two_digit_badges(
 
 def test_chip_badge_and_buttons_stay_apart_at_the_narrowest_card_the_grid_gives(app):
     """The grid never gives a card less than card_want_width; there the gray
-    two-digit badge, the chip, and the buttons still sit side by side."""
+    chip, the gray two-digit badge, and the buttons still sit side by side."""
     c = app
     c.main.show()
     select(c, POINTS)

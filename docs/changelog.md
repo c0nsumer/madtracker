@@ -24,7 +24,7 @@ entry names the version shown in About.
 - The Scoring help for the Win-and-Out no longer describes a dead heat on a bell lap or a lap winner marked Did Not Finish, which the scoring window does not offer.
 - The scoreboard has a new look, contributed by a rider at the venue. This is a large set of visual improvements: larger names and totals, each Madison team's color carried across its row, and score changes that play on the scoreboard as they happen. The separate sprint card is gone.
 - Settings has **Scoreboard texture**: Slant Strokes, Chevrons, Dots, None, or the venue's own shape from an SVG file, with a small preview beside the dropdown.
-- On a rider or team card, the lap chip ("+1 lap") stays in one place when the card is clicked for a place in a sprint, instead of sliding left to make room for the place badge.
+- On a rider or team card, the lap chip ("+1 lap") stays in one place when the card is clicked for a place in a sprint, instead of sliding left to make room for the place badge. The place badge sits beside the buttons on every card, so a sprint's badges line up.
 - An exported PDF now opens in the PDF viewer, ready to print. Settings has **Open PDFs after export** to turn this off. The USAC CSV is never opened.
 - Settings has shorter labels under two headings, **Scoreboard** and **Backups and Exports**. **Backup folder** is now **Extra backup**, and its field is empty until a folder is chosen. **Riders on the scoreboard** is now **Rider details**. **Rulesets...** is at the bottom left.
 - In an Elimination, the first rider put out starts moving to the red Eliminated card while the riders are still coming in on the scoreboard, so it reads as one motion.
