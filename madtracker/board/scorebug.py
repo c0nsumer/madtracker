@@ -24,13 +24,13 @@ OLD_OUT_MS = 160
 RING_AT_MS = 182
 RING_MS = 320
 SHEEN_MS = 420
-SWAP_AT_MS = 1160
-SWAP_MS = 380
+SWAP_AT_MS = 800
+SWAP_MS = 280
 # How far apart a play's steps start. Each step keeps its whole timeline,
 # so a step's chip is as readable as when it plays alone, and a sprint's
 # new totals come in a beat apart rather than one after another.
-STEP_GAP_MS = 500
-REORDER_MS = 600
+STEP_GAP_MS = 350
+REORDER_MS = 500
 # Queue speed while two or more plays wait behind the one playing, so a
 # burst of sprints catches up to the newest totals.
 RUSH = 2.0

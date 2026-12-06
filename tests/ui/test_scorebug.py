@@ -51,9 +51,10 @@ def test_a_sprints_steps_start_a_gap_apart_in_order():
     p = sprint(6)
     q = ScoreQueue()
     q.push(p, now=0)
-    # Half a second apart: the next step starts while the one before still holds its chip.
+    # The next step starts while the one before still holds its chip.
+    assert STEP_GAP_MS < SWAP_AT_MS
     for k, step in enumerate(p.steps):
-        start = k * 500
+        start = k * STEP_GAP_MS
         if k:
             assert step.key not in q.frame(start - 1).chips
         assert q.frame(start + 1).chips[step.key] == pytest.approx(1)
@@ -123,14 +124,14 @@ def test_the_reorder_starts_as_the_last_total_has_landed(n):
     assert q.busy(duration(p) - 1) and not q.busy(duration(p) + 1)
 
 
-def test_a_four_place_sprint_is_in_order_well_inside_four_seconds():
-    assert duration(sprint(4)) == 3 * 500 + LAND + REORDER_MS == 3640
-    assert duration(sprint(6)) == 4640
+def test_a_four_place_sprint_is_in_order_well_inside_three_seconds():
+    assert duration(sprint(4)) == 3 * STEP_GAP_MS + LAND + REORDER_MS == 2630
+    assert duration(sprint(6)) == 3330
 
 
 def test_a_one_step_play_keeps_its_timing():
     p = play(Step(A, 0, 20, 0, 1), before=(B, A), after=(A, B))
-    assert duration(p) == SWAP_AT_MS + SWAP_MS + REORDER_MS
+    assert duration(p) == SWAP_AT_MS + SWAP_MS + REORDER_MS == 1580
     q = ScoreQueue()
     q.push(p, now=0)
     assert q.frame(SWAP_AT_MS - 1).laps[A] == 0
@@ -145,8 +146,8 @@ def test_rush_halves_a_sprints_gap():
     q.push(play(Step(A, 0, 5, 0, 0)), now=0)
     q.push(play(Step(A, 5, 8, 0, 0)), now=0)
     second = p.steps[1].key
-    assert second not in q.frame(249).chips
-    assert second in q.frame(251).chips
+    assert second not in q.frame(STEP_GAP_MS / RUSH - 1).chips
+    assert second in q.frame(STEP_GAP_MS / RUSH + 1).chips
     assert q.playing(duration(p) / RUSH - 1) is p
     assert q.playing(duration(p) / RUSH + 1) is not p
 
