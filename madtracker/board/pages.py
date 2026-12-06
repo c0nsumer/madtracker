@@ -1122,12 +1122,18 @@ ELIM_LIFT_MS = 150
 ELIM_COUNT_MS = 200
 # A rider still in whose new place is in another row of a grid of plates
 # or of cards, or another column of rows, would slide across the others.
-# When one does, the travel splits into three beats: such riders fade out
-# of their old places over the first ELIM_STEP of it, the riders who stay
-# in their row or column slide over the middle, and the others fade into
-# their new places over the last ELIM_STEP, so no rider passes over
-# another.
+# Such a rider fades out of its old place over the travel's first
+# ELIM_STEP instead, on an ease-in, so it reads until late in the fade. A
+# row or column of riders who stay in it slides together over ELIM_SLIDE
+# of the travel, as soon as no rider fading out is in its way. A rider
+# fading in starts as soon as every slide has left its new place, so it
+# is gone only as long as the one slide that clears its cell takes, and
+# no rider passes over another.
 ELIM_STEP = 0.3
+ELIM_SLIDE = 0.4
+# The travel's fractions at which the move's plan is checked for riders
+# in each other's way.
+ELIM_SAMPLES = 100
 # The turn from the start list brings the page's rows in over the time
 # this many rows take one after another, however many rows the canvas
 # lays out: a TV and the preview of another shape lay out different rows,
@@ -1146,6 +1152,38 @@ ELIM_PLATE_AIR = 12
 def elim_key(e: Entry) -> tuple:
     """A rider on the Elimination page, the same in every payload of the race."""
     return tuple(e.bibs), tuple(e.names)
+
+
+def shape_dip(x: float) -> tuple[float, float]:
+    """The old list's and the new list's opacities ``x`` of the way through a change of shape.
+
+    Laid over each other, two layouts of one field pile plates and
+    names, so the old list fades out on an ease-in and the new one fades
+    in on an ease-out, overlapping only so far that one falls under FAINT
+    as the other rises over it: the two are never above FAINT at once,
+    and the grid is never empty for longer than that instant.
+    """
+    c = (1 - FAINT) ** (1 / 3)
+    span = 1 / (2 * c)
+    old, new = 1 - ease_in(phase(x, 0, span)), ease_out(phase(x, 1 - span, span))
+    # At the instant they cross, rounding must not leave both over it.
+    return old, min(new, FAINT) if old > FAINT else new
+
+
+def clear_of(a: QRectF, b: QRectF) -> bool:
+    common = a.intersected(b)
+    return common.width() <= 0.5 or common.height() <= 0.5
+
+
+class ElimPlan(NamedTuple):
+    """When each rider still in moves, as fractions of the travel, for a move that holds its shape.
+
+    ``slides`` holds the start of each sliding rider's ELIM_SLIDE, ``ins``
+    the start of each fading rider's ELIM_STEP into its new place.
+    """
+
+    slides: dict[tuple, float]
+    ins: dict[tuple, float]
 
 
 def lerp_rect(a: QRectF, b: QRectF, k: float) -> QRectF:
@@ -1747,21 +1785,27 @@ class EliminationPage(Page):
         count_at = ELIM_LIFT_MS + scorebug.REORDER_MS - ELIM_COUNT_MS
         count = ease_in_out(phase(ms, count_at, ELIM_COUNT_MS))
         card = self._out_card_rect(side)
-        old_shape, old, new_shape, new, to_look = self._move_layout(grid, card, top)
+        old_shape, old, new_shape, new, to_look, plan = self._move_layout(grid, card, top)
         going = next((c for c in old if c.key == m.out), None)
         if old_shape == new_shape:
-            self._close_gap(p, old, new, x, k)
+            self._close_gap(p, old, new, x, k, plan)
         else:
             # Rows to cards, or another column count or cell size: one
-            # shape is never morphed into another, so the list crossfades.
+            # shape is never morphed into another, so the list dips from
+            # the old layout to the new. A plate whose rect is the same in
+            # both draws the same, so it stays.
+            was = {c.key: c.rect for c in old}
+            stays = {c.key for c in new if not c.band and was.get(c.key) == c.rect}
             p.save()
-            p.setOpacity(1 - k)
-            for cell in old:
-                if cell.key != m.out:
-                    self._draw_cell(p, cell)
-            p.setOpacity(k)
+            for cells, opacity in zip((old, new), shape_dip(x), strict=True):
+                p.setOpacity(opacity)
+                for cell in cells:
+                    if opacity > 0 and cell.key != m.out and cell.key not in stays:
+                        self._draw_cell(p, cell)
+            p.setOpacity(1.0)
             for cell in new:
-                self._draw_cell(p, cell)
+                if cell.key in stays:
+                    self._draw_cell(p, cell)
             p.restore()
 
         first = m.before.last_eliminated is None
@@ -1803,7 +1847,15 @@ class EliminationPage(Page):
         else:
             self._travel(p, going, card, d.last_eliminated, to_look, lift, k)
 
-    def _close_gap(self, p: QPainter, old: list[Cell], new: list[Cell], x: float, k: float) -> None:
+    def _close_gap(
+        self,
+        p: QPainter,
+        old: list[Cell],
+        new: list[Cell],
+        x: float,
+        k: float,
+        plan: ElimPlan | None,
+    ) -> None:
         """The riders still in closing the gap, ``x`` of the way through the travel, one shape held.
 
         A rider whose new cell is in its old row, or its old column, slides
@@ -1811,26 +1863,18 @@ class EliminationPage(Page):
         their spacing as they go, so none passes over another. A rider who
         changes row or column (plates and cards fill rows, rider rows fill
         columns), or comes into view, fades out of its old cell and into
-        its new one, in the beats ELIM_STEP sets, with the slides between.
+        its new one, at the times ``plan`` sets (``_plan``). With no such
+        rider, every rider slides over the whole travel.
         """
         was = {c.key: c.rect for c in old}
-
-        def in_line(cell: Cell) -> bool:
+        leaving = 1 - ease_in(phase(x, 0, ELIM_STEP))
+        for cell in new:
             at = was.get(cell.key)
-            if at is None:
-                return False
-            return math.isclose(at.y(), cell.rect.y()) or math.isclose(at.x(), cell.rect.x())
-
-        lines = [in_line(c) for c in new]
-        slide = k if all(lines) else ease_in_out(phase(x, ELIM_STEP, 1 - 2 * ELIM_STEP))
-        leaving = 1 - ease_in_out(phase(x, 0, ELIM_STEP))
-        arriving = ease_in_out(phase(x, 1 - ELIM_STEP, ELIM_STEP))
-        for cell, line in zip(new, lines, strict=True):
-            at = was.get(cell.key)
-            if line:
+            if plan is None or cell.key in plan.slides:
+                slide = k if plan is None else ease_out(phase(x, plan.slides[cell.key], ELIM_SLIDE))
                 shifts = [((at.topLeft() - cell.rect.topLeft()) * (1 - slide), 1.0)]
             else:
-                shifts = [(QPointF(), arriving)]
+                shifts = [(QPointF(), ease_out(phase(x, plan.ins[cell.key], ELIM_STEP)))]
                 if at is not None:
                     shifts.append((at.topLeft() - cell.rect.topLeft(), leaving))
             for shift, opacity in shifts:
@@ -1847,12 +1891,94 @@ class EliminationPage(Page):
         m: ElimMove = self._move
         d: Elimination = self.data
         if m.layout is None:
+            old_shape, old = self._cells(m.before.remaining, grid, top)
+            new_shape, new = self._cells(d.remaining, grid, top)
+            plan = self._plan(old, new) if old_shape == new_shape else None
             m.layout = (
-                *self._cells(m.before.remaining, grid, top),
-                *self._cells(d.remaining, grid, top),
+                old_shape,
+                old,
+                new_shape,
+                new,
                 self._card_look(card, d.last_eliminated),
+                plan,
             )
         return m.layout
+
+    @staticmethod
+    def _plan(old: list[Cell], new: list[Cell]) -> ElimPlan | None:
+        """When each rider still in moves, for a move whose shape holds and where a rider wraps.
+
+        The riders fading out start at once. Each row or column of riders
+        sliding along it starts at the first moment its slide meets no
+        rider still fading out, and each rider fading in starts at the
+        first moment its new cell is clear of every slide and every rider
+        fading out for the rest of the travel; never before its own drawing in its old cell is under
+        FAINT, so no rider shows twice. Worked out at the travel's
+        ELIM_SAMPLES, once a move.
+        """
+        was = {c.key: c.rect for c in old}
+
+        def in_line(cell: Cell) -> bool:
+            at = was.get(cell.key)
+            if at is None:
+                return False
+            return math.isclose(at.y(), cell.rect.y()) or math.isclose(at.x(), cell.rect.x())
+
+        sliding = [c for c in new if in_line(c)]
+        fading = [c for c in new if not in_line(c)]
+        if not fading:
+            return None
+        xs = [i / ELIM_SAMPLES for i in range(ELIM_SAMPLES + 1)]
+        # A slide nears a rider fading out until the fade ends, so its
+        # last moment is where the two come closest.
+        fading_xs = [x for x in xs if x < ELIM_STEP] + [math.nextafter(ELIM_STEP, 0)]
+        leavers = [(c.key, was[c.key]) for c in fading if c.key in was]
+
+        def slid(cell: Cell, start: float, x: float) -> QRectF:
+            shift = was[cell.key].topLeft() - cell.rect.topLeft()
+            return cell.rect.translated(shift * (1 - ease_out(phase(x, start, ELIM_SLIDE))))
+
+        # A line keeps its riders' spacing, so it starts as one.
+        lines: dict[tuple, list[Cell]] = {}
+        for c in sliding:
+            along_row = math.isclose(was[c.key].y(), c.rect.y())
+            lines.setdefault((along_row, c.rect.y() if along_row else c.rect.x()), []).append(c)
+        slides: dict[tuple, float] = {}
+        for cells in lines.values():
+
+            def clear(start: float, cells=cells) -> bool:
+                return all(
+                    clear_of(slid(c, start, x), r)
+                    for x in fading_xs
+                    for c in cells
+                    for _key, r in leavers
+                )
+
+            lo, hi = 0.0, ELIM_STEP
+            if clear(lo):
+                hi = lo
+            for _ in range(12):
+                mid = (lo + hi) / 2
+                lo, hi = (lo, mid) if clear(mid) else (mid, hi)
+            slides.update(dict.fromkeys((c.key for c in cells), hi))
+
+        def blocked(cell: Cell, x: float) -> bool:
+            others = [slid(c, slides[c.key], x) for c in sliding]
+            if x < ELIM_STEP:
+                others += [r for key, r in leavers if key != cell.key]
+            return any(not clear_of(cell.rect, r) for r in others)
+
+        # The rider's drawing in its old cell falls under FAINT as its
+        # drawing in its new one rises over it, at the earliest.
+        c = (1 - FAINT) ** (1 / 3)
+        least = ELIM_STEP * (2 * c - 1)
+        step = 1 / ELIM_SAMPLES
+        ins = {}
+        for cell in fading:
+            last = max((x for x in xs if blocked(cell, x)), default=-step)
+            first = least if cell.key in was else 0.0
+            ins[cell.key] = min(max(first, last + step), 1 - ELIM_STEP)
+        return ElimPlan(slides, ins)
 
     def _paint_turn(self, p: QPainter, grid: QRectF, side: QRectF, top: float) -> None:
         """A frame of the turn from the start list, before the move starts.

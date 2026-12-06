@@ -1896,9 +1896,10 @@ def test_the_move_rests_as_a_fresh_page(qtbot, n, i, label):
     at_rest_as_fresh(qtbot, w, data, label)
 
 
-def test_a_change_of_shape_crossfades_the_riders_still_in(qtbot, monkeypatch):
-    """Seven rows to six cards: the riders still in fade from the rows to
-    the cards in place, never sliding, and rest as the cards."""
+def test_a_change_of_shape_dips_from_the_old_list_to_the_new(qtbot, monkeypatch):
+    """Seven rows to six cards: the riders still in fade out of the rows in
+    place, then into the cards in place, never sliding and never both at
+    once, and rest as the cards."""
     from madtracker.board import pages
 
     marks = record_marks(monkeypatch)
@@ -1912,14 +1913,13 @@ def test_a_change_of_shape_crossfades_the_riders_still_in(qtbot, monkeypatch):
     w.set_layout("elimination", data)
     stays = name(0)
     row = mark(marks_at(w, clock, marks, 0), stays)[0]
-    seen = marks_at(w, clock, marks, pages.ELIM_LIFT_MS + scorebug.REORDER_MS / 4)
+    early = marks_at(w, clock, marks, pages.ELIM_LIFT_MS + scorebug.REORDER_MS / 4)
+    late = marks_at(w, clock, marks, pages.ELIM_LIFT_MS + scorebug.REORDER_MS * 3 / 4)
     card = mark(marks_at(w, clock, marks, rest_ms()), stays)[0]
-    fading = sorted(((r, op) for s, r, op, _size in seen if s == stays), key=lambda m: m[1])
-    assert len(fading) == 2 and all(0 < op < 1 for _r, op in fading)
-    assert {(r.topLeft().toTuple()) for r, _op in fading} == {
-        row.topLeft().toTuple(),
-        card.topLeft().toTuple(),
-    }
+    for seen, at in ((early, row), (late, card)):
+        shown = [(r, op) for s, r, op, _size in seen if s == stays and op > 0]
+        assert len(shown) == 1 and 0 < shown[0][1] < 1, shown
+        assert shown[0][0].topLeft() == at.topLeft()
     at_rest_as_fresh(qtbot, w, data)
 
 
@@ -2359,6 +2359,109 @@ def test_a_rider_changing_row_or_column_never_passes_over_another(qtbot, monkeyp
         clock.advance(rest_ms() - clock.now())
         at_rest_as_fresh(qtbot, w, data, label)
         monkeypatch.undo()
+
+
+def record_cells(monkeypatch) -> list[tuple[tuple, QRectF, float]]:
+    """Each rider still in as the grid draws them: the rider, the cell on the page, the opacity."""
+    from madtracker.board.pages import EliminationPage
+
+    seen: list = []
+    draw = EliminationPage._draw_cell
+
+    def record(self, p, cell):
+        seen.append((cell.key, p.transform().mapRect(QRectF(cell.rect)), p.opacity()))
+        return draw(self, p, cell)
+
+    monkeypatch.setattr(EliminationPage, "_draw_cell", record)
+    return seen
+
+
+def move_frames(qtbot, monkeypatch, before, data, label, size=(1920, 1080), step=16):
+    """Each frame of the move from ``before`` to ``data``: its time and the cells it draws."""
+    w, clock = eliminating(qtbot, before, label, size)
+    page = w.pages["elimination"]
+    seen = record_cells(monkeypatch)
+    w.set_layout("elimination", data)
+    for ms in range(0, int(rest_ms()), step):
+        clock.advance(ms - clock.now())
+        seen.clear()
+        page.grab()
+        yield ms, list(seen)
+    clock.advance(rest_ms() - clock.now())
+    at_rest_as_fresh(qtbot, w, data, label)
+
+
+@pytest.mark.parametrize(
+    ("n", "i", "label", "shape"),
+    [
+        (7, 2, "names", True),
+        (7, 2, "bibs_names", True),
+        (5, 1, "bibs", True),
+        (5, 0, "bibs_names", True),
+        (4, 0, "bibs_names", False),
+    ],
+    ids=["7-6-names", "7-6-bibs-names", "5-4-bibs", "5-4-cards", "4-3-cards"],
+)
+def test_no_rider_still_in_is_drawn_twice_or_over_another(qtbot, monkeypatch, n, i, label, shape):
+    """Every frame, whether the list changes shape or holds it, each rider
+    still in is drawn above FAINT at most once and clear of the others: a
+    change of shape dips, the old list gone before the new one comes."""
+    from madtracker.board import pages
+
+    before = elimination(n)
+    data = put_out(before, i)
+    probe = render(qtbot, "elimination", before, label=label)
+    page = probe.pages["elimination"]
+    grid, _side, top = page._areas(page.margin_rect())
+    changes = (
+        page._cells(before.remaining, grid, top)[0] != page._cells(data.remaining, grid, top)[0]
+    )
+    assert changes == shape
+    for ms, seen in move_frames(qtbot, monkeypatch, before, data, label):
+        strong = [(key, r) for key, r, op in seen if op > pages.FAINT]
+        keys = [key for key, _r in strong]
+        assert len(keys) == len(set(keys)), (ms, keys)
+        for j, (key, r) in enumerate(strong):
+            for other, r2 in strong[j + 1 :]:
+                assert not overlapping(r, r2), (ms, key, other)
+
+
+# The longest a rider who changes row or column may be under half. Its
+# fade out (an ease-in) is under half for its last 1 - 0.5 ** (1 / 3) of
+# ELIM_STEP, about a fifth, and its fade in (an ease-out) is over half
+# after the same share. Between the two it waits at most one slide: the
+# slide that clears its new cell starts no later than the fade out ends.
+def absence_bound() -> float:
+    from madtracker.board import pages
+
+    fifth = 1 - 0.5 ** (1 / 3)
+    return (pages.ELIM_SLIDE + 2 * fifth * pages.ELIM_STEP) * scorebug.REORDER_MS
+
+
+@pytest.mark.parametrize(
+    ("n", "label"),
+    [(6, "bibs_names"), (4, "bibs_names"), (6, "names"), (7, "bibs"), (6, "bibs")],
+    ids=["6-5-cards", "4-3-cards", "6-5-names", "7-6-plates", "6-5-plates"],
+)
+def test_a_rider_changing_row_or_column_is_gone_only_briefly(qtbot, monkeypatch, n, label):
+    """A rider who fades out of one row and into another is under half
+    opacity for at most one slide and the ends of its two fades, so the
+    grid never reads as riders vanishing."""
+    before = elimination(n)
+    data = put_out(before, 0)
+    keys = [(tuple(e.bibs), tuple(e.names)) for e in data.remaining]
+    gone = dict.fromkeys(keys, 0)
+    longest = dict.fromkeys(keys, 0)
+    step = 4
+    for _ms, seen in move_frames(qtbot, monkeypatch, before, data, label, step=step):
+        shown: dict = {}
+        for key, _r, op in seen:
+            shown[key] = max(shown.get(key, 0.0), op)
+        for key in keys:
+            gone[key] = gone[key] + step if shown.get(key, 0.0) < 0.5 else 0
+            longest[key] = max(longest[key], gone[key])
+    assert max(longest.values()) > 0
+    assert max(longest.values()) < absence_bound(), longest
 
 
 def record_counts(monkeypatch) -> list[tuple[int, QRectF, float]]:
