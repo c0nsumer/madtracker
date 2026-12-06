@@ -2039,6 +2039,9 @@ def test_edit_score_switch_sits_in_the_bar_under_the_program(app):
     assert button_rows(mode)[-1] == ["Edit", "Score"]
     for side in (mode.edit, mode.score):
         assert side.width() >= side.sizeHint().width(), side.text()
+        # Each side stands inside the frame, clear of its edge all round.
+        assert mode.contentsRect().contains(side.geometry()), (side.text(), side.geometry())
+        assert side.height() >= 36, "tall enough to take a finger"
 
 
 def test_the_switch_shows_and_changes_the_screen(app):

@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSizePolicy,
     QStyle,
     QStyledItemDelegate,
     QVBoxLayout,
@@ -292,6 +293,9 @@ class ModeSwitch(QFrame):
         # on Windows the window would hand focus to the side that is off,
         # and its ring would make that side look half chosen.
         side.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # A side fills the frame's inside top to bottom, whatever height
+        # the bar gives the frame.
+        side.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         return side
 
     def show_mode(self, open: bool) -> None:

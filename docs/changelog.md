@@ -29,6 +29,7 @@ entry names the version shown in About.
 - Settings has shorter labels under two headings, **Scoreboard** and **Backups and Exports**. **Backup folder** is now **Extra backup**, and its field is empty until a folder is chosen. **Riders on the scoreboard** is now **Rider details**. **Rulesets...** is at the bottom left.
 - In an Elimination, the first rider put out starts moving to the red Eliminated card while the riders are still coming in on the scoreboard, so it reads as one motion.
 - The scoreboard's motion is paced by a precise timer, so it is smoother on Windows.
+- Fixed the **Edit** and **Score** switch's two sides standing past the lower edge of its frame.
 
 ## 1.1.5 (2026-Oct-30)
 

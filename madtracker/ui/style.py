@@ -224,8 +224,11 @@ QFrame#modeSwitch {{
     background: #ffffff; border: 1px solid {PANE_EDGE}; border-bottom: 2px solid {PANE_SHADE};
     border-radius: 6px;
 }}
+/* No minimum height of its own: a side is as tall as the room inside the
+   frame, where a button's usual minimum would stand past the frame's lower edge. */
 QPushButton#mode {{
     border: none; border-radius: 4px; background: transparent; color: {DIM}; padding: 0 {SM}px;
+    min-height: 0;
 }}
 QPushButton#mode:hover {{ background: #f0f2f5; }}
 QPushButton#mode:checked {{ background: {ACCENT}; color: #ffffff; }}
