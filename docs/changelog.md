@@ -22,6 +22,33 @@ entry names the version shown in About.
 - The results PDF prints the points of a rider or team marked Did Not Finish, in gray. Before, the row had no figures, though the points still counted in a Team Omnium by Points.
 - The Scoring help's shared rules open with what each of **Did Not Start**, **Did Not Finish**, **Disqualify**, and **Withdrawn** does to the rider's place.
 - The Scoring help for the Win-and-Out no longer describes a dead heat on a bell lap or a lap winner marked Did Not Finish, which the scoring window does not offer.
+- The scoreboard has a new look, contributed by a rider at the venue: rows with a color bar and a faint texture, and larger names and totals. The Madison table has no column headings, and a race's page no longer shows its format line.
+- The scoreboard shows a score change as it happens: each sprint, lap, and penalty plays as a chip on the rider's or team's total, in sprint order, and then the rows move to their new places. The separate sprint card is gone.
+- The Madison scoreboard names each team's riders, and turns to the team's color and name for a few seconds at a time.
+- Settings has **Scoreboard texture**: Slant Strokes, Chevrons, Dots, None, or the venue's own shape from an SVG file.
+- Settings shows a small preview of the scoreboard texture beside its dropdown: a piece of a scoreboard row with the chosen pattern, in the accent color.
+- Settings refuses a texture file whose first shape fills its whole frame, such as a logo with a background rectangle, which would tile as a grid of blocks.
+- On the scoreboard's result, the rows below the podium have no color bar, so long names there are cut less often.
+- On the scoreboard, only the leader, the podium, and the rider just put out have a color bar. The start list, the other rows of the table, and the riders still in an Elimination have none, so long names there have more room.
+- Each Madison row on the scoreboard opens with a solid block of the team's color with the team's name on it (or its color word, such as "Red"), on the start list and the table. A dark color such as Black or Brown has a light outline.
+- The Madison table shows each rider's bib plate before the surname with **Bibs and Names**, as the start list does. When two riders in the race share a surname, each shows a first initial ("A. Lee"). A thin line separates a team's two riders, and with few teams the two riders stand one above the other.
+- The Madison table's totals are larger with few teams (at 1080p, 190 px for one to three teams), and a long surname shrinks alone instead of making the totals and the other names smaller.
+- The Madison table stays on the riders' names instead of turning to the team's color and name every few seconds. With more than eight teams it turns its pages every 6 seconds, and a Provisional or Final table holds still.
+- After an Undo or a correction, the scoreboard's totals fade to the figures that stand while the rows slide back to their places, instead of changing all at once. No chip plays, and nothing on the board says a correction was made.
+- Each Madison row on the scoreboard carries a dark tint of the team's color from its block all the way to the total, on the start list and the table, so the total reads as the team's. A dark color such as Black or Brown has its light outline around the whole row.
+- On the scoreboard, a sprint's chips come in about a third of a second apart instead of one after another, so a four-place sprint's rows are in their new order in about 2.6 seconds.
+- When a rider is put out of an Elimination, the scoreboard moves their row or card from the riders still racing to the red Eliminated card. The other riders close the gap, and the count of riders remaining changes as the card lands.
+- On the Points Race and Tempo Race scoreboard table, every other row is a lighter stripe, so a rider can follow their row from bib to total from across the track.
+- When a race's first sprint or lap is recorded, the scoreboard clears the start list, and the table comes in already in the order of the standings, every total at 0. The points then play down the list from the top, and the rows do not move afterward.
+- On the scoreboard, a rider's sprint points, laps, and penalty fade to their new figures as the chip drops onto the total, instead of changing after the new total appears. Only the total moves.
+- On a rider or team card, the lap chip ("+1 lap") stays in one place when the card is clicked for a place in a sprint, instead of sliding left to make room for the place badge.
+- The first rider put out of an Elimination moves to the red Eliminated card too. The scoreboard clears the start list, the riders come in with the one put out still among them, and then that rider moves as later riders do.
+- On a scoreboard table longer than one page, each sprint, lap, or penalty plays on the page that holds most of the riders or teams who scored, turning to it if needed. A row that moves to another page slides up or down toward its new place, off the top or off the bottom.
+- When a rider or team is marked Did Not Finish, Disqualify, or Withdrawn during a race (or one is undone), the scoreboard table keeps its row and type sizes. The riders or teams still racing fill the pages at the same size.
+- Fixed **Mark Final** or **Reopen** clicked while the final sprint plays on the scoreboard cutting the play short. The status changes at once, and every rider's or team's points still play.
+- A scoreboard that is off or showing the logo keeps its motion in time with the preview. Shown again, it shows where the motion stands, so a play that ended while it was out of sight is at rest, and an Elimination's move partway through goes on from where it is.
+- When a Did Not Finish or a Disqualify is an Elimination's first entry, the first rider then put out moves to the red Eliminated card on the scoreboard, as later riders do, instead of appearing there at once.
+- On the Madison scoreboard table, when a race is decided or reopened, the places slide to their new width and fade between "1" and "1st" over half a second once the points have played, instead of the whole table jumping sideways. On both tables, the PENALTY column slides open as the first penalty fades in, and slides shut when it is undone, instead of the figures beside it jumping.
 
 ## 1.1.5 (2026-Oct-30)
 

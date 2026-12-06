@@ -564,11 +564,11 @@ class LiveRace:
         # has no team entrants, and is still a team race.
         self.team_format = team
         roster_bibs = []
-        riders: dict[int, tuple[int | None, str]] = {}
+        riders: dict[int, tuple[int | None, str, str]] = {}
         # One read for the roster with its names, not a query per rider.
         for entry, rider in self.store.entries_with_riders(self.race.event_id):
             name = rider.name
-            riders[entry.rider_id] = (entry.bib, name)
+            riders[entry.rider_id] = (entry.bib, name, rider.last_name)
             roster_bibs.append(RosterBib(entry.bib, entry.rider_id, name))
         field = field_rows(self.store, self.race_id)
         entrants: list[Entrant]
@@ -708,6 +708,7 @@ class LiveRace:
             names=list(e.names),
             team=e.team,
             color=color if e.is_team else None,
+            surnames=list(e.surnames),
         )
 
     def _active(self, st: Standings) -> list[int]:

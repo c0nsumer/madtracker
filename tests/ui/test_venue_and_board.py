@@ -1,4 +1,4 @@
-"""Venue settings, the Settings dialog, the logo on the board, and overlay pacing."""
+"""Venue settings, the Settings dialog, the logo on the board, and page pacing."""
 
 import pytest
 
@@ -23,40 +23,6 @@ def board(qtbot):
     qtbot.addWidget(w)
     w.resize(1920, 1080)
     return w
-
-
-def test_every_sprint_card_shows_for_ten_seconds_then_the_standings_return(board, qtbot):
-    """One time everyone can count on, whatever the card's length."""
-    for places in (1, 4):
-        data = sample.sprint_points(with_result=True)
-        data.sprint_result.placings = data.sprint_result.placings[:places]
-        board.set_layout("sprint_points", data)
-        assert board._overlay.isActive() and board._overlay.interval() == 10000
-    board._overlay.setInterval(10)
-    board._overlay.start()
-    qtbot.waitUntil(lambda: board.pages["sprint_points"].data.sprint_result is None, timeout=1000)
-    board.set_layout("sprint_points", sample.sprint_points())
-    assert not board._overlay.isActive()
-
-
-def test_the_tv_and_the_preview_each_take_the_card_down(board, qtbot, monkeypatch):
-    """The preview's timer clears its own copy of the card, never the TV's."""
-    from madtracker.board.window import BoardCanvas
-
-    preview = BoardCanvas()
-    qtbot.addWidget(preview)
-    data = sample.sprint_points(with_result=True)
-    for canvas in (preview, board):
-        canvas.set_layout("sprint_points", data)
-    painted = []
-    page = board.pages["sprint_points"]
-    monkeypatch.setattr(page, "update", lambda: painted.append(page.data.sprint_result))
-    # The preview's timer fires first; the TV's card must still be its own.
-    preview._clear_overlay()
-    assert preview.pages["sprint_points"].data.sprint_result is None
-    assert data.sprint_result is not None and page.data.sprint_result is not None
-    board._clear_overlay()
-    assert page.data.sprint_result is None and painted == [None], "the TV repaints without it"
 
 
 def test_the_tv_and_the_preview_turn_a_new_races_pages_together(board, qtbot):
@@ -86,7 +52,11 @@ def test_the_tv_and_the_preview_turn_a_new_races_pages_together(board, qtbot):
     assert abs(board._pager.remainingTime() - preview._pager.remainingTime()) < 100
     # A turn on the TV alone, then the next sprint's header: both start on page 1.
     board._turn_page()
-    after = dataclasses.replace(data, header=dataclasses.replace(data.header, status="Next"))
+    # The next sprint brings new totals with its header; a status alone keeps the page.
+    scored = [dataclasses.replace(rows[0], total=rows[0].total + 5), *rows[1:]]
+    after = dataclasses.replace(
+        data, header=dataclasses.replace(data.header, status="Next"), rows=scored
+    )
     for canvas in (board, preview):
         canvas.set_layout("sprint_points", after)
     assert board.pages["sprint_points"].page == preview.pages["sprint_points"].page == 0
@@ -241,7 +211,8 @@ def test_settings_dialog_previews_and_saves(store, qtbot, tmp_path):
     assert d.preview.pixmap() is not None and not d.preview.pixmap().isNull()
     # The scoreboard display is chosen on the Scoreboard menu only.
     # Its label says what it is; a tooltip repeating it would say nothing.
-    assert [c.toolTip() for c in d.findChildren(QComboBox)] == [""]
+    # The texture row carries the approved row tooltip, so it is excluded.
+    assert [c.toolTip() for c in d.findChildren(QComboBox) if c is not d.texture_combo] == [""]
     # The accent is one of the palette's swatches, named, never a hex code.
     assert [b.toolTip() for b in d.accent_swatches.values()] == [n for n, _h in venue.ACCENTS]
     assert d.accent == venue.DEFAULT_ACCENT and d.accent_name.text() == "Yellow"
@@ -595,3 +566,373 @@ def test_settings_save_refuses_a_folder_too_long_to_look_up(store, qtbot, tmp_pa
     d.backup.setText(str(tmp_path))
     d.exports.setText(str(tmp_path / ("y" * 5000)))
     assert not d.save() and d.error.text() == "The exports folder does not exist."
+
+
+# An invented shape: the venue's own mark never enters the repository.
+CHEVRON = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+    b'<path d="M0 0 L50 0 L100 50 L50 100 L0 100 L50 50 Z" fill="#f00"/></svg>'
+)
+
+
+def _settings(store, tmp_path, qtbot):
+    from madtracker.ui.settings import SettingsDialog
+
+    d = SettingsDialog(store, tmp_path)
+    qtbot.addWidget(d)
+    return d
+
+
+REFUSAL = "That file has no shape to tile. Choose an SVG file with a filled shape."
+
+
+def _items(d):
+    c = d.texture_combo
+    return [c.itemText(i) for i in range(c.count())]
+
+
+def _empty_svg(tmp_path):
+    bad = tmp_path / "empty.svg"
+    bad.write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+    return bad
+
+
+def test_the_dropdown_lists_the_patterns_then_add_from_file(store, qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QPushButton
+
+    d = _settings(store, tmp_path, qtbot)
+    assert d.texture_label.text() == "Scoreboard texture"
+    tip = "The pattern tiled faintly across the scoreboard's rows."
+    assert d.texture_label.toolTip() == tip and d.texture_combo.toolTip() == tip
+    assert _items(d) == [
+        "Slant Strokes",
+        "Chevrons",
+        "Dots",
+        "None",
+        "",
+        "Add from File...",
+    ]
+    assert "Adjust..." not in [b.text() for b in d.findChildren(QPushButton)]
+    seen = {}
+
+    def fake(parent, title, start, flt):
+        seen["args"] = (title, flt)
+        return "", ""
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", fake)
+    d.texture_combo.setCurrentIndex(d.texture_combo.count() - 1)
+    qtbot.waitUntil(lambda: "args" in seen)
+    assert seen["args"] == ("Choose Scoreboard Texture", "SVG Images (*.svg)")
+    # Cancelling the file dialog returns to the previous item, with no red line.
+    assert d.texture_combo.currentData() == "slant" and d.error.text() == ""
+
+
+def test_a_wheel_over_the_texture_list_changes_nothing(store, qtbot, tmp_path, monkeypatch):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication, QFileDialog
+
+    opened = []
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: opened.append(1) or ("", ""))
+    d = _settings(store, tmp_path, qtbot)
+    combo = d.texture_combo
+    combo.setCurrentIndex(combo.count() - 3)
+    before = combo.currentIndex()
+    for dy in (-120, 120, 120, 120, 120):
+        event = QWheelEvent(
+            QPointF(5, 5),
+            QPointF(5, 5),
+            QPoint(0, 0),
+            QPoint(0, dy),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        QApplication.sendEvent(combo, event)
+    QApplication.processEvents()
+    assert combo.currentIndex() == before and opened == []
+
+
+def test_slant_strokes_is_the_default_for_a_new_file(store, qtbot, tmp_path):
+    assert venue.texture_pattern(store) == "slant"
+    d = _settings(store, tmp_path, qtbot)
+    assert d.pending_pattern == "slant" and d.texture_combo.currentText() == "Slant Strokes"
+    assert d.texture_data is None
+
+
+def test_add_from_file_adds_and_selects_the_venue_shape(store, qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    path = tmp_path / "kite.svg"
+    path.write_bytes(CHEVRON)
+    d = _settings(store, tmp_path, qtbot)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(path), ""))
+    d.texture_combo.setCurrentIndex(d.texture_combo.count() - 1)
+    qtbot.waitUntil(lambda: d.texture_file == "kite.svg")
+    assert _items(d) == [
+        "Slant Strokes",
+        "Chevrons",
+        "Dots",
+        "None",
+        "kite.svg",
+        "",
+        "Add from File...",
+    ]
+    assert d.texture_combo.currentText() == "kite.svg" and d.pending_pattern == "venue"
+    assert d.texture_file == "kite.svg" and d.error.text() == ""
+    # Nothing is stored until Save.
+    assert store.get_setting(venue.TEXTURE_PATTERN_KEY) is None
+    assert d.save()
+    kept = venue.texture_setting(store)
+    assert kept is not None and b"<path" in kept
+    assert venue.texture_name(store) == "kite.svg" and venue.texture_pattern(store) == "venue"
+    again = _settings(store, tmp_path, qtbot)
+    assert again.texture_combo.currentText() == "kite.svg"
+
+
+def test_a_refused_file_returns_to_the_previous_pattern(store, qtbot, tmp_path):
+    d = _settings(store, tmp_path, qtbot)
+    d.texture_combo.setCurrentIndex(d.texture_combo.findData("dots"))
+    junk = tmp_path / "junk.svg"
+    junk.write_bytes(b"not xml")
+    for bad in (_empty_svg(tmp_path), junk, tmp_path / "missing.svg"):
+        assert not d.choose_texture(bad)
+        assert d.error.text() == REFUSAL
+        assert d.texture_combo.currentData() == "dots" and d.pending_pattern == "dots"
+    assert d.texture_data is None
+    assert d.save()
+    assert venue.texture_setting(store) is None and venue.texture_pattern(store) == "dots"
+
+
+def test_a_refused_file_keeps_the_venue_shape_already_chosen(store, qtbot, tmp_path):
+    good = tmp_path / "kite.svg"
+    good.write_bytes(CHEVRON)
+    d = _settings(store, tmp_path, qtbot)
+    assert d.choose_texture(good)
+    kept = d.texture_data
+    assert not d.choose_texture(_empty_svg(tmp_path))
+    assert d.texture_combo.currentText() == "kite.svg" and d.texture_data == kept
+    assert d.save()
+    assert venue.texture_name(store) == "kite.svg" and venue.texture_setting(store) == kept
+
+
+FILLS_FRAME = (
+    "That file's first shape fills its whole frame. Choose an SVG file with no background."
+)
+
+
+def test_a_shape_that_fills_its_frame_is_refused_and_the_choice_kept(store, qtbot, tmp_path):
+    """A logo with a background rectangle tiles as blocks, so it is refused on the red line."""
+    d = _settings(store, tmp_path, qtbot)
+    d.texture_combo.setCurrentIndex(d.texture_combo.findData("dots"))
+    boxed = tmp_path / "boxed.svg"
+    boxed.write_bytes(
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">'
+        b'<rect width="400" height="200" rx="30" fill="#123"/>'
+        b'<path d="M40 40 H120 V160 H40 Z" fill="#fff"/></svg>'
+    )
+    assert not d.choose_texture(boxed)
+    assert d.error.text() == FILLS_FRAME
+    assert d.texture_combo.currentData() == "dots" and d.pending_pattern == "dots"
+    assert d.texture_data is None and "boxed.svg" not in _items(d)
+    good = tmp_path / "kite.svg"
+    good.write_bytes(CHEVRON)
+    assert d.choose_texture(good) and d.error.text() == ""
+    assert not d.choose_texture(boxed)
+    assert d.texture_combo.currentText() == "kite.svg" and d.texture_file == "kite.svg"
+
+
+def _swatch(d):
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.processEvents()
+    return d.texture_preview.grab().toImage()
+
+
+def test_the_texture_preview_draws_the_pending_pattern_beside_the_dropdown(store, qtbot, tmp_path):
+    from PySide6.QtCore import Qt
+
+    d = _settings(store, tmp_path, qtbot)
+    d.show()
+    preview = d.texture_preview
+    # A picture, not a control, and the row grows by nothing.
+    assert preview.focusPolicy() == Qt.FocusPolicy.NoFocus
+    assert preview.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    assert preview.height() == d.texture_combo.height()
+    assert preview.geometry().top() == d.texture_combo.geometry().top()
+    assert preview.geometry().left() > d.texture_combo.geometry().right()
+    assert preview.shown is not None and preview.shown.builtin
+    seen = {}
+    for key in ("slant", "chevrons", "dots", "none"):
+        d.texture_combo.setCurrentIndex(d.texture_combo.findData(key))
+        seen[key] = _swatch(d)
+    assert preview.shown is None
+    # Every pattern draws its own picture, and None draws the bare row.
+    assert len({img.bits().tobytes() for img in seen.values()}) == 4
+    good = tmp_path / "kite.svg"
+    good.write_bytes(CHEVRON)
+    assert d.choose_texture(good)
+    assert preview.shown is not None and not preview.shown.builtin
+    # The row is in the accent the board will use.
+    before = preview.color
+    d.set_accent(venue.ACCENTS[3][1])
+    assert preview.color != before
+    # Nothing is stored by looking.
+    assert store.get_setting(venue.TEXTURE_PATTERN_KEY) is None
+
+
+def test_the_texture_preview_keeps_its_pattern_while_add_from_file_is_open(
+    store, qtbot, tmp_path, monkeypatch
+):
+    from PySide6.QtWidgets import QFileDialog
+
+    d = _settings(store, tmp_path, qtbot)
+    d.texture_combo.setCurrentIndex(d.texture_combo.findData("chevrons"))
+    shown = d.texture_preview.shown
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: ("", ""))
+    d.texture_combo.setCurrentIndex(d.texture_combo.count() - 1)
+    qtbot.waitUntil(lambda: d.texture_combo.currentData() == "chevrons")
+    assert d.texture_preview.shown is shown
+
+
+def test_none_draws_nothing(store, qtbot, tmp_path, board):
+    venue.save(store, name="R", backup="", texture_pattern="slant")
+    d = _settings(store, tmp_path, qtbot)
+    d.texture_combo.setCurrentIndex(d.texture_combo.findData("none"))
+    assert d.pending_pattern == "none"
+    assert d.save()
+    assert venue.texture_pattern(store) == "none"
+    board.set_texture("none", None)
+    assert all(p.texture is None for p in board.pages.values())
+    board.set_texture("slant", None)
+    assert all(p.texture is not None for p in board.pages.values())
+
+
+def test_choosing_a_pattern_changes_nothing_until_save(store, qtbot, tmp_path):
+    d = _settings(store, tmp_path, qtbot)
+    d.texture_combo.setCurrentIndex(d.texture_combo.findData("chevrons"))
+    d.reject()
+    assert store.get_setting(venue.TEXTURE_PATTERN_KEY) is None
+    assert venue.texture_pattern(store) == "slant"
+
+
+def test_the_pattern_travels_into_a_new_file(store, tmp_path):
+    from madtracker.control.copying import CopyChoice, copy_venue
+
+    assert venue.TEXTURE_PATTERN_KEY == "board/texture_pattern"
+    assert venue.TEXTURE_PATTERN_KEY in venue.SETTING_KEYS
+    assert [k for k in venue.SETTING_KEYS if k.startswith("board/texture_")] == [
+        venue.TEXTURE_KEY,
+        venue.TEXTURE_NAME_KEY,
+        venue.TEXTURE_PATTERN_KEY,
+    ]
+    venue.save(store, name="R", backup="", texture_pattern="chevrons")
+    with Store.open(tmp_path / "new.sqlite") as new:
+        copy_venue(store, new, CopyChoice())
+        assert venue.texture_pattern(new) == "chevrons"
+
+
+def test_saving_other_settings_keeps_the_pattern(store):
+    venue.save(store, name="R", backup="", texture_pattern="dots")
+    venue.save(store, name="Riverside", backup="")
+    assert venue.texture_pattern(store) == "dots"
+
+
+def test_a_pattern_that_is_not_offered_reads_as_the_default(store):
+    store.set_setting(venue.TEXTURE_PATTERN_KEY, "swirls")
+    assert venue.texture_pattern(store) == "slant"
+    # A venue choice with no stored shape is the default pattern.
+    store.set_setting(venue.TEXTURE_PATTERN_KEY, "venue")
+    assert venue.texture_pattern(store) == "slant"
+    with pytest.raises(ValueError):
+        venue.save(store, name="R", backup="", texture_pattern="swirls")
+
+
+def test_a_file_that_stores_an_unknown_pattern_draws_the_default_pattern(store, board):
+    from madtracker.board.texture import make_texture
+
+    store.set_setting(venue.TEXTURE_PATTERN_KEY, "swirls")
+    assert venue.texture_pattern(store) == "slant"
+    board.set_texture(venue.texture_pattern(store), venue.texture_setting(store))
+    default = make_texture("slant", None).cell(1.0, 1.0)
+    for page in board.pages.values():
+        assert page.texture is not None and page.texture.builtin
+        assert page.texture.cell(1.0, 1.0) == default
+
+
+def test_a_stored_shape_with_no_pattern_opens_on_the_default_and_lists_it(store, qtbot, tmp_path):
+    venue.save(
+        store, name="R", backup="", texture=CHEVRON, texture_name="old.svg", keep_texture=False
+    )
+    assert store.get_setting(venue.TEXTURE_PATTERN_KEY) is None
+    assert venue.texture_pattern(store) == "slant"
+    d = _settings(store, tmp_path, qtbot)
+    assert d.texture_combo.currentText() == "Slant Strokes"
+    assert "old.svg" in _items(d)
+    d.texture_combo.setCurrentIndex(d.texture_combo.findData("venue"))
+    assert d.save() and venue.texture_pattern(store) == "venue"
+
+
+def test_the_texture_travels_with_the_file_and_into_a_new_file(store, tmp_path):
+    from madtracker.control.copying import CopyChoice, copy_venue
+
+    assert venue.TEXTURE_KEY == "board/texture_svg"
+    assert venue.TEXTURE_KEY in venue.SETTING_KEYS and venue.TEXTURE_NAME_KEY in venue.SETTING_KEYS
+    venue.save(
+        store, name="R", backup="", texture=CHEVRON, texture_name="kite.svg", keep_texture=False
+    )
+    with Store.open(tmp_path / "new.sqlite") as new:
+        copy_venue(store, new, CopyChoice())
+        assert venue.texture_setting(new) == CHEVRON
+        assert venue.texture_name(new) == "kite.svg"
+
+
+def test_saving_other_settings_keeps_the_texture(store):
+    venue.save(
+        store, name="R", backup="", texture=CHEVRON, texture_name="kite.svg", keep_texture=False
+    )
+    venue.save(store, name="Riverside", backup="")
+    assert venue.texture_setting(store) == CHEVRON
+    assert venue.texture_name(store) == "kite.svg"
+
+
+def test_the_board_gives_every_page_the_texture(board):
+    from madtracker.board.texture import Texture
+
+    assert all(p.texture.builtin for p in board.pages.values())
+    board.set_texture("venue", CHEVRON)
+    shared = {id(p.texture) for p in board.pages.values()}
+    assert len(shared) == 1 and not next(iter(board.pages.values())).texture.builtin
+    board.set_texture("chevrons", None)
+    assert all(isinstance(p.texture, Texture) and p.texture.builtin for p in board.pages.values())
+
+
+def test_choosing_a_texture_then_cancelling_saves_nothing(store, qtbot, tmp_path):
+    path = tmp_path / "kite.svg"
+    path.write_bytes(CHEVRON)
+    d = _settings(store, tmp_path, qtbot)
+    assert d.choose_texture(path)
+    d.reject()
+    assert store.get_setting(venue.TEXTURE_KEY) is None
+    assert store.get_setting(venue.TEXTURE_NAME_KEY) is None
+    # A texture already kept stays as it was through a cancelled change.
+    venue.save(
+        store, name="R", backup="", texture=CHEVRON, texture_name="old.svg", keep_texture=False
+    )
+    d = _settings(store, tmp_path, qtbot)
+    d.texture_combo.setCurrentIndex(d.texture_combo.findData("none"))
+    d.reject()
+    assert venue.texture_setting(store) == CHEVRON and venue.texture_name(store) == "old.svg"
+    assert venue.texture_pattern(store) == "slant"
+
+
+def test_a_stored_shape_without_a_name_is_no_venue_shape(store, qtbot, tmp_path):
+    venue.save(store, name="R", backup="", texture=CHEVRON, texture_name="", keep_texture=False)
+    store.set_setting(venue.TEXTURE_PATTERN_KEY, "venue")
+    assert venue.texture_setting(store) == CHEVRON and venue.texture_name(store) == ""
+    assert venue.texture_pattern(store) == "slant"
+    d = _settings(store, tmp_path, qtbot)
+    assert d.texture_combo.currentText() == "Slant Strokes"
+    assert d.texture_combo.findData("venue") == -1
+    assert d.save() and venue.texture_setting(store) == CHEVRON

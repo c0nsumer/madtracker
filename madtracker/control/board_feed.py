@@ -12,7 +12,8 @@ layout, without comment: a DNF may be an injury and a DQ a protest still
 being argued, and neither is the TV's to announce. An Elimination DNF
 keeps the place USAC 2E4 gives, so the result page lists it there with
 nothing beside the name. The result table and the printed sheet keep the
-row with its code.
+row with its code. A standings table is still sized for a row that left
+after the start (``off_track``), so the rows left keep their size.
 """
 
 from madtracker.board import payloads as P
@@ -21,7 +22,18 @@ from madtracker.control.race import RaceView, starts_race
 from madtracker.control.roster import Entrant
 from madtracker.export.summary import rules_in_force, sprints_run
 from madtracker.scoring._common import place_map
-from madtracker.scoring.actions import FinishOrder, SprintResult
+from madtracker.scoring.actions import (
+    Action,
+    FinishOrder,
+    LapGained,
+    LapLost,
+    LapNotCounted,
+    OutOfFinish,
+    PointsAdjusted,
+    SprintResult,
+    Status,
+    Withdrawn,
+)
 from madtracker.scoring.result import Standing
 from madtracker.scoring.rules import SprintPointsRules, _Rules
 from madtracker.scoring.sprint_points import award
@@ -37,6 +49,7 @@ def entry(e: Entrant) -> P.Entry:
         names=list(e.names),
         team=e.team,
         color=color if e.is_team else None,
+        surnames=list(e.surnames),
     )
 
 
@@ -48,7 +61,7 @@ def _entry_for(view: RaceView, entrant_id: int) -> P.Entry:
 
 
 def rules_detail(view: RaceView) -> str:
-    """The line under the race title: the format, so the stands know the kind of race.
+    """The line under the next race's title between races: its format.
 
     Blank when the title is the format already (an unnamed race): the
     line would only say it twice.
@@ -124,7 +137,6 @@ def header(view: RaceView) -> P.Header:
     return P.Header(
         title=view.title,
         group=view.group,
-        detail=rules_detail(view),
         status=status,
         race_id=view.race_id,
     )
@@ -140,6 +152,23 @@ def _off_track(view: RaceView) -> set[int]:
     if view.state in STATE_STATUS:
         return set()
     return {r.entrant_id for r in view.standings.rows if r.withdrawn}
+
+
+def _left_after_start(view: RaceView) -> set[int]:
+    """Entrants given a status once the race was under way.
+
+    The table is sized for the field that started, so one leaving never
+    steps the rows up or down. A DNS before the start is a rider the
+    start list already dropped, so the table is not sized for it.
+    """
+    started = False
+    before: set[int] = set()
+    for action in view.actions:
+        if not started and isinstance(action, Status) and action.status == "DNS":
+            before.add(action.entrant_id)
+        elif starts_race(action):
+            started = True
+    return _statused(view) - before
 
 
 def pre_race(view: RaceView) -> P.PreRace:
@@ -176,11 +205,11 @@ def _rank(row: Standing, index: int) -> int:
     return row.rank if row.rank is not None else index + 1
 
 
-def standings(view: RaceView, *, overlay: bool = False) -> P.Standings:
+def standings(view: RaceView, *, before: tuple[Action, ...] | None = None) -> P.Standings:
     """The points and madison table in the house sheet's column order.
 
-    ``overlay`` adds the sprint-result card for the entry just made, if
-    it was a sprint.
+    The table says what is new through ``scored``, which compares the
+    log with ``before``, the log the board last drew.
     """
     st = view.standings
     run, final_no = _sprints_run(view)
@@ -190,10 +219,11 @@ def standings(view: RaceView, *, overlay: bool = False) -> P.Standings:
         # Results stand on the sprints ridden (USAC 2M6, 2N5): no empty columns for the rest.
         columns = max(run, default=0)
     off = _off_track(view)
+    left = _left_after_start(view)
     rows = []
     off_track = []
     for i, r in enumerate(st.rows):
-        if r.status:
+        if r.status and r.entrant_id not in left:
             continue
         sprints: list[int | None] = []
         for j in range(columns):
@@ -201,7 +231,9 @@ def standings(view: RaceView, *, overlay: bool = False) -> P.Standings:
                 sprints.append(r.sprint_points[j] if j < len(r.sprint_points) else 0)
             else:
                 sprints.append(None)
-        (off_track if r.entrant_id in off else rows).append(
+        # A row that left keeps its place in the sizing as a row off the
+        # track, without its status: the board never says why a row left.
+        (off_track if r.entrant_id in off or r.status else rows).append(
             P.StandingRow(
                 rank=_rank(r, i),
                 entry=_entry_for(view, r.entrant_id),
@@ -210,47 +242,99 @@ def standings(view: RaceView, *, overlay: bool = False) -> P.Standings:
                 lap_points=int(r.lap_points),
                 penalty=int(r.adjust_points),
                 total=int(r.total_points),
-                status=r.status or "",
             )
         )
-    result = sprint_result(view, final_no) if overlay else None
     return P.Standings(
         header=header(view),
         sprint_count=columns,
         rows=rows,
         off_track=off_track,
         current_sprint=max(run) if run else None,
-        sprint_result=result,
+        scored=scored(before, view),
     )
 
 
-def sprint_result(view: RaceView, final_no: int | None = None) -> P.SprintResult | None:
-    """The card for the newest scoring entry, when that entry was a sprint."""
+def _key(view: RaceView, entrant_id: int) -> tuple[str, ...]:
+    """A rider or a team as the board keys its row: its bibs."""
+    return tuple(_entry_for(view, entrant_id).bibs)
+
+
+def _sprint_keys(view: RaceView, final_no: int | None) -> list[tuple[str, ...]] | None:
+    """Who the newest entry awarded points, in place order, when it was a sprint.
+
+    ``final_no`` is the number the finish order scores as; None while it
+    scores as no sprint.
+    """
     rules = _rules(view)
     if not isinstance(rules, SprintPointsRules) or not view.actions:
         return None
     last = view.actions[-1]
     if isinstance(last, SprintResult):
-        number, places = last.sprint_no, last.places
-        table = rules.points_for_sprint(number)
-        of = rules.sprint_count
+        table = rules.points_for_sprint(last.sprint_no)
     elif isinstance(last, FinishOrder) and final_no is not None:
-        number, places = final_no, last.places
         count = rules.sprint_count
-        table = rules.final_points if count is None else rules.points_for_sprint(number)
-        # The finish order is the last sprint even when the race ran with
-        # sprints as called, so the count is known from here on.
-        of = number
+        table = rules.final_points if count is None else rules.points_for_sprint(final_no)
     else:
         return None
-    points = award(places, table)
-    where = place_map(places)
-    placings = [
-        (where[eid], _entry_for(view, eid), pts)
-        for eid, pts in sorted(points.items(), key=lambda kv: where[kv[0]])
-        if pts > 0
-    ]
-    return P.SprintResult(number=number, placings=placings, of=of)
+    points = award(last.places, table)
+    where = place_map(last.places)
+    ranked = sorted(points.items(), key=lambda kv: where[kv[0]])
+    return [_key(view, eid) for eid, pts in ranked if pts > 0]
+
+
+# What a card's menu records about one rider (``LiveRace.act``).
+RIDER_ACTION_TYPES = (
+    LapGained,
+    LapLost,
+    LapNotCounted,
+    PointsAdjusted,
+    OutOfFinish,
+    Withdrawn,
+    Status,
+)
+
+
+def scored(before: tuple[Action, ...] | None, view: RaceView) -> P.Scored | None:
+    """What the newest entry scored, when it is new scoring and not a correction.
+
+    Only an entry appended to the log the board last drew plays: a
+    sprint re-recorded after a reopen, a finish order edited in review
+    and an Undo replace or remove rows, so the log is no longer the old
+    one plus one and the table changes quietly. A penalty taken down, a
+    lap not counted and a sprint number already scored are quiet too.
+    A rider action that fills the final sprint's finish goes in with
+    the finish order as one entry, and it plays as the final sprint.
+    """
+    if before is None or not view.actions:
+        return None
+    if view.actions[: len(before)] != before:
+        return None
+    added = view.actions[len(before) :]
+    if (
+        len(added) == 2
+        and isinstance(added[0], RIDER_ACTION_TYPES)
+        and isinstance(added[1], FinishOrder)
+    ):
+        added = added[1:]
+    if len(added) != 1:
+        return None
+    new = added[0]
+    if isinstance(new, SprintResult):
+        if any(isinstance(a, SprintResult) and a.sprint_no == new.sprint_no for a in before):
+            return None
+        keys = _sprint_keys(view, _sprints_run(view)[1])
+        return P.Scored("sprint", keys) if keys is not None else None
+    if isinstance(new, FinishOrder):
+        if any(isinstance(a, FinishOrder) for a in before):
+            return None
+        keys = _sprint_keys(view, _sprints_run(view)[1])
+        return P.Scored("sprint", keys) if keys is not None else None
+    if isinstance(new, (LapGained, LapLost)):
+        kind = "lap_gained" if isinstance(new, LapGained) else "lap_lost"
+        return P.Scored(kind, [_key(view, eid) for eid in new.entrant_ids])
+    if isinstance(new, PointsAdjusted) and new.points < 0:
+        return P.Scored("penalty", [_key(view, new.entrant_id)])
+    return None
 
 
 def finish(view: RaceView) -> P.Finish:
@@ -307,7 +391,7 @@ def _points_scored(view: RaceView) -> bool:
     return bool(run) or st.is_complete or any(r.net_laps or r.lap_points for r in st.rows)
 
 
-def board_for(view: RaceView, *, overlay: bool = False) -> tuple[str, object]:
+def board_for(view: RaceView, *, before: tuple[Action, ...] | None = None) -> tuple[str, object]:
     """(layout name, payload) the scoreboard shows for the race as it stands."""
     if _start_list(view):
         return "pre_race", pre_race(view)
@@ -321,7 +405,7 @@ def board_for(view: RaceView, *, overlay: bool = False) -> tuple[str, object]:
             # result; until a sprint or a lap counts, the start list stays.
             return "pre_race", pre_race(view)
         name = "madison" if view.roster.is_team else "sprint_points"
-        return name, standings(view, overlay=overlay)
+        return name, standings(view, before=before)
     if view.standings.is_complete or (view.engine == "win_and_out" and view.standings.ranked()):
         # A win-and-out's places fill in during the race, so the recap is
         # the live layout: each lap winner appears as their place is decided.

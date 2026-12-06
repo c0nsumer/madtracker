@@ -230,6 +230,9 @@ The schema_ver rule: when a payload's shape changes, that kind's `SCHEMA_VER` go
 | `backup` | `{"taken_at": "2026-10-10T21:45:12", "source": string, "event": string}` | Present only in a backup: when it was taken (local time), the data file it came from, and the event that was open. It makes the file a backup whatever it's called. A restore deletes it from its copy. |
 | `board/rider_label` | string | How the scoreboard names a rider: `names`, `bibs_names`, or `bibs`. Absent means `bibs_names`. |
 | `board/accent` | string | The scoreboard's accent color, eg: `#ffc83d` (the default when absent). |
+| `board/texture_pattern` | string | The pattern tiled across the scoreboard's rows: `slant`, `chevrons`, `dots`, `none`, or `venue` (the stored shape). Absent or any other value means `slant`. |
+| `board/texture_svg` | string | The venue's own shape as base64 SVG bytes, reduced to its first filled shape. Absent means none stored. |
+| `board/texture_name` | string | The file name the shape was chosen under. Absent means none. |
 | `rules/default_ruleset` | string | `rulebook` or a `ruleset.name`. |
 | `ui/live_race_id` | integer | The race that was live, selected on the next open. |
 | `event/{event_id}/groups` | list of strings | Groups made in Edit Groups > New Group that may have no rider or race yet. A group with riders is only the label on their roster entries. Deleting the event deletes the row. |

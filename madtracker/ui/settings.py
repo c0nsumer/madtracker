@@ -9,14 +9,16 @@ it is on the Scoreboard menu and nowhere else.
 
 The logo preview is drawn on the scoreboard's own dark background,
 because venue wordmarks ship white on transparent and would vanish
-on the window's light gray.
+on the window's light gray. The texture preview is a piece of a
+scoreboard row drawn by the board's own row painter, so it shows the
+pattern as the board will.
 """
 
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QDir, QEvent, QIODevice, QSize, Qt
-from PySide6.QtGui import QIcon, QImage, QImageReader, QPixmap
+from PySide6.QtCore import QBuffer, QDir, QEvent, QIODevice, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -30,10 +32,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from madtracker.board import theme
+from madtracker.board import pages, team_rows, texture, theme
 from madtracker.control import venue
 from madtracker.control.exports import documents_dir
+from madtracker.inputs import clean_line
 from madtracker.store import Store, StoreError
+from madtracker.ui import style
 from madtracker.ui.icons import mdi
 from madtracker.ui.widgets import (
     Form,
@@ -49,7 +53,9 @@ from madtracker.ui.widgets import (
     show_message,
 )
 
-PREVIEW_W, PREVIEW_H = 520, 64
+PREVIEW_W, PREVIEW_H = 520, 48
+# The preview box's padding around the logo, both axes together.
+PREVIEW_PAD = 12
 # The most pixels a logo file may declare. Qt decodes the whole image
 # before it scales, so this bounds the memory one pick can take on a
 # venue laptop; it still admits a 50-megapixel phone photo or an
@@ -59,6 +65,22 @@ LOGO_MAX_PIXELS = 64 * 1024 * 1024
 # PNG decodes to 64-bit color. Qt's own default (256) would refuse a
 # 16-bit print wordmark well inside the pixel cap.
 LOGO_DECODE_LIMIT_MB = LOGO_MAX_PIXELS * 8 // (1024 * 1024)
+TEXTURE_TIP = "The pattern tiled faintly across the scoreboard's rows."
+# The combo's last item opens the file dialog; it is never a stored value.
+ADD_FROM_FILE = "Add from File..."
+ADD_KEY = "add"
+
+TEXTURE_REFUSAL = "That file has no shape to tile. Choose an SVG file with a filled shape."
+TEXTURE_FILLS_FRAME = (
+    "That file's first shape fills its whole frame. Choose an SVG file with no background."
+)
+# The texture preview's width. Its height is the dropdown's, and the
+# row in it is a full rider table's row at the board's proportions, as
+# wide as BOARD_ROW_W in the board's units at 1080 lines, so the shapes
+# stand against the row as they do on the TV and the fade ends where
+# the board's does.
+TEXTURE_PREVIEW_W = 200
+BOARD_ROW_W = 1840
 LOGO_TIP = "A PNG with a transparent background and light artwork; it is scaled to the scoreboard."
 # An invented venue, as every other field shows an example value.
 NAME_PLACEHOLDER = "Lakeside Track Cycling"
@@ -142,6 +164,56 @@ def _swatch(name: str, hex_color: str) -> QPushButton:
     return b
 
 
+class TexturePreview(QWidget):
+    """A piece of a scoreboard row in the chosen pattern, on the board's background.
+
+    It is a picture, not a control: it takes no focus and no clicks.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFixedWidth(TEXTURE_PREVIEW_W)
+        self.shown: texture.Texture | None = None
+        self.color = QColor(theme.DEFAULT_ACCENT)
+
+    def show_texture(self, shown: texture.Texture | None, color: QColor) -> None:
+        self.shown = shown
+        self.color = color
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        box = QRectF(self.rect())
+        clip = QPainterPath()
+        clip.addRoundedRect(box, 6, 6)
+        p.setClipPath(clip)
+        p.fillRect(box, theme.BG)
+        pad = style.XS
+        u = (box.height() - 2 * pad) / pages.RIDER_ROW_FULL
+        # The row runs past the right edge, as a piece of the board's does.
+        row = QRectF(pad, pad, BOARD_ROW_W * u, box.height() - 2 * pad)
+        team_rows.paint_band(
+            p,
+            row,
+            self.color.name(),
+            u,
+            slant=theme.SLANT,
+            texture=self.shown,
+            dpr=self.devicePixelRatioF(),
+        )
+        p.end()
+
+
+class NoWheelCombo(QComboBox):
+    """A dropdown a wheel notch passes over, so scrolling the form never changes it."""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
 class SettingsDialog(QDialog):
     def __init__(self, store: Store, data_dir: Path, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -168,8 +240,25 @@ class SettingsDialog(QDialog):
         logo_row.addWidget(browse)
         logo_row.addWidget(default)
 
+        # Pending until Save, like every other value here: the venue's own
+        # shape (None when none is stored) and the chosen pattern.
+        self.texture_data: bytes | None = venue.texture_setting(store)
+        self.texture_file = venue.texture_name(store)
+        self.pending_pattern = venue.texture_pattern(store)
+        self.texture_combo = NoWheelCombo()
+        self._fill_texture_combo()
+        self.texture_combo.currentIndexChanged.connect(self._texture_picked)
+        self.texture_label = QLabel("Scoreboard texture")
+        for w in (self.texture_label, self.texture_combo):
+            w.setToolTip(TEXTURE_TIP)
+        self.texture_preview = TexturePreview()
+        texture_row = QHBoxLayout()
+        texture_row.setSpacing(style.SM)
+        texture_row.addWidget(self.texture_combo, 1)
+        texture_row.addWidget(self.texture_preview)
+
         self.preview = QLabel()
-        self.preview.setFixedSize(PREVIEW_W + 24, PREVIEW_H + 24)
+        self.preview.setFixedSize(PREVIEW_W + PREVIEW_PAD, PREVIEW_H + PREVIEW_PAD)
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         # With no logo it shows the venue's name, which may be long.
         self.preview.setWordWrap(True)
@@ -238,9 +327,12 @@ class SettingsDialog(QDialog):
         self.rulesets_button.clicked.connect(self.open_rulesets)
 
         form = Form()
+        # Ten rows must fit a 1366 by 768 screen at 125%.
+        form.setVerticalSpacing(style.XS)
         form.addRow("Venue name", self.venue_name)
         form.addRow("Scoreboard logo", logo_row)
         form.addRow("", self.preview)
+        form.addRow(self.texture_label, texture_row)
         form.addRow("Riders on the scoreboard", self.rider_label)
         form.addRow("Accent color", accent_row)
         form.addRow("Backup folder", backup_row)
@@ -255,6 +347,10 @@ class SettingsDialog(QDialog):
         lay.addStretch(1)
         lay.addWidget(self.error)
         lay.addLayout(buttons)
+        # The texture preview stands exactly as tall as the dropdown beside
+        # it, so the row grows by nothing.
+        self.texture_combo.ensurePolished()
+        self.texture_preview.setFixedHeight(self.texture_combo.sizeHint().height())
         self._preview()
 
     def _pick_logo(self) -> None:
@@ -284,6 +380,82 @@ class SettingsDialog(QDialog):
         self.logo_name.setText(name if data else "Default logo")
         self._preview()
 
+    def _fill_texture_combo(self) -> None:
+        """The patterns, the venue's own shape when one is stored, then Add from File."""
+        combo = self.texture_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for key, label in texture.PATTERNS:
+            combo.addItem(label, key)
+        # The item is the file's name; a stored shape without one is not offered.
+        if self.texture_data and self.texture_file:
+            combo.addItem(self.texture_file, "venue")
+        combo.insertSeparator(combo.count())
+        combo.addItem(ADD_FROM_FILE, ADD_KEY)
+        combo.setCurrentIndex(max(0, combo.findData(self.pending_pattern)))
+        combo.blockSignals(False)
+
+    def _texture_picked(self, index: int) -> None:
+        key = self.texture_combo.itemData(index)
+        if key == ADD_KEY:
+            # The dialog is modal and the combo is rebuilt after it, so it runs
+            # once this signal handler has returned.
+            QTimer.singleShot(0, self, self._pick_texture)
+            return
+        if key is None:
+            return
+        self.pending_pattern = key
+        show_message(self.error, "")
+        self._show_texture()
+
+    def _pick_texture(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Choose Scoreboard Texture", "", "SVG Images (*.svg)"
+        )
+        if path:
+            self.choose_texture(path)
+        else:
+            self._show_pending_pattern()
+
+    def _show_pending_pattern(self) -> None:
+        combo = self.texture_combo
+        combo.blockSignals(True)
+        combo.setCurrentIndex(max(0, combo.findData(self.pending_pattern)))
+        combo.blockSignals(False)
+
+    def choose_texture(self, path: str | Path) -> bool:
+        """Take the file as the venue shape and select it; False, with the red line, when it has no shape to tile."""
+        try:
+            with open(path, "rb") as f:
+                raw = f.read(texture.MAX_SVG_BYTES + 1)
+        except OSError:
+            raw = b""
+        data = texture.first_shape_svg(raw) if raw else None
+        # The item is named by the file, so a file with no usable name is refused.
+        name = clean_line(Path(path).name) or Path(path).name
+        refusal = None
+        if data is None or not name:
+            refusal = TEXTURE_REFUSAL
+        elif texture.fills_its_box(data):
+            refusal = TEXTURE_FILLS_FRAME
+        if refusal:
+            show_message(self.error, refusal)
+            self._show_pending_pattern()
+            return False
+        self.texture_data = data
+        self.texture_file = name
+        self.pending_pattern = "venue"
+        show_message(self.error, "")
+        self._fill_texture_combo()
+        self._show_texture()
+        return True
+
+    def _show_texture(self) -> None:
+        """The preview in the pending pattern and accent, as the board would draw them."""
+        shown = texture.make_texture(self.pending_pattern, self.texture_data)
+        color = theme.readable(QColor(self.accent), theme.BG)
+        self.texture_preview.show_texture(shown, color)
+
     def _show_accent(self) -> None:
         for hex_color, b in self.accent_swatches.items():
             chosen = hex_color == self.accent
@@ -292,6 +464,7 @@ class SettingsDialog(QDialog):
         self.accent_name.setText(
             next(name for name, hex_color in venue.ACCENTS if hex_color == self.accent)
         )
+        self._show_texture()
 
     def set_accent(self, hex_color: str) -> None:
         """Choose one of the venue palette's colors; any other value is ignored."""
@@ -364,6 +537,10 @@ class SettingsDialog(QDialog):
             venue.save(
                 self.store,
                 logo=self.logo_data,
+                texture=self.texture_data,
+                texture_name=self.texture_file,
+                keep_texture=False,
+                texture_pattern=self.pending_pattern,
                 name=self.venue_name.text(),
                 backup=self.backup.text(),
                 rider_label=self.rider_label.currentData(),

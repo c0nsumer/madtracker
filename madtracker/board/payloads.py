@@ -52,13 +52,17 @@ class Entry:
 
     Teams carry a team name and its color, drawn as one team block, so the
     audience can match the row to the jerseys; single riders leave both
-    empty.
+    empty. ``surnames`` holds each rider's stored last name, parallel to
+    ``names``, so a row that sets the surname apart splits each name
+    where its surname starts; a name without one is split after its
+    first word.
     """
 
     bibs: list[str]
     names: list[str]
     team: str | None = None
     color: str | None = None
+    surnames: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -72,7 +76,6 @@ class Header:
 
     title: str
     group: str = ""
-    detail: str = ""
     status: str = ""
     race_id: int = 0
 
@@ -111,15 +114,11 @@ class StandingRow:
 
 
 @dataclass
-class SprintResult:
-    """The short overlay shown after a sprint, before the board returns to standings."""
+class Scored:
+    """New scoring the board plays, in the order it lands."""
 
-    number: int
-    placings: list[tuple[int, Entry, int]]
-    # The race's sprint count, so the card can say "of 3" or "Final
-    # sprint"; None while a race run with sprints as called has not yet
-    # reached its finish.
-    of: int | None = None
+    kind: str  # "sprint", "lap_gained", "lap_lost", "penalty"
+    keys: list[tuple[str, ...]]  # each rider or team as tuple(Entry.bibs), in play order
 
 
 @dataclass
@@ -132,10 +131,11 @@ class Standings:
     # The sprint most recently scored, highlighted so the audience sees
     # which column just changed.
     current_sprint: int | None = None
-    sprint_result: SprintResult | None = None
-    # The withdrawn while the race runs: not drawn, since they are off the
-    # track, but they come back at their places on the result, so the page
-    # is sized as though their rows stood and never steps down for them.
+    scored: Scored | None = None
+    # Rows not drawn, sized for as though they stood, so a rider or team
+    # leaving or coming back never steps the page up or down: the
+    # withdrawn while the race runs, who come back at their places on the
+    # result, and those given a status after the start, who never do.
     off_track: list[StandingRow] = field(default_factory=list)
 
 

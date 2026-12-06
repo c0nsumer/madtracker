@@ -2077,6 +2077,7 @@ def test_settings_dialog_lists_the_venue_values_and_save_rightmost(app):
     assert form_labels(d) == [
         "Venue name",
         "Scoreboard logo",
+        "Scoreboard texture",
         "Riders on the scoreboard",
         "Accent color",
         "Backup folder",
@@ -2085,8 +2086,100 @@ def test_settings_dialog_lists_the_venue_values_and_save_rightmost(app):
     ]
     rows = button_rows(d)
     assert rows[0] == ["Choose...", "Use Default"]
+    assert not any("Adjust..." in r for r in rows), "the texture row is the dropdown alone"
     assert ["Rulesets..."] in rows
     assert rows[-1] == ["Cancel", "Save"]
+    d.close()
+
+
+def _texture_items(combo) -> list[str]:
+    return [
+        "separator" if combo.itemData(i) is None else combo.itemText(i)
+        for i in range(combo.count())
+    ]
+
+
+def test_settings_texture_dropdown_lists_the_patterns_and_opens_on_slant(app):
+    """The patterns in order, a separator, then Add from File; a fresh file opens on Slant Strokes."""
+    from madtracker.ui.settings import SettingsDialog
+
+    d = SettingsDialog(app.store, app.data_dir, app.main)
+    d.show()
+    combo = d.texture_combo
+    assert _texture_items(combo) == [
+        "Slant Strokes",
+        "Chevrons",
+        "Dots",
+        "None",
+        "separator",
+        "Add from File...",
+    ]
+    assert combo.currentText() == "Slant Strokes" and combo.currentData() == "slant"
+    d.close()
+
+
+def test_settings_texture_dropdown_offers_a_stored_shape_and_nothing_else(app):
+    """The picker is the whole of the texture: the patterns, None, the venue's shape, Add from File."""
+    from madtracker.control import venue
+    from madtracker.ui.settings import SettingsDialog
+
+    shape = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        b'<rect x="0" y="0" width="10" height="6" fill="#000"/></svg>'
+    )
+    venue.save(
+        app.store, name="R", backup="", texture=shape, texture_name="kite.svg", keep_texture=False
+    )
+    d = SettingsDialog(app.store, app.data_dir, app.main)
+    d.show()
+    assert _texture_items(d.texture_combo) == [
+        "Slant Strokes",
+        "Chevrons",
+        "Dots",
+        "None",
+        "kite.svg",
+        "separator",
+        "Add from File...",
+    ]
+    assert not any("Adjust..." in row for row in button_rows(d))
+    d.close()
+
+
+def test_settings_texture_row_is_the_dropdown_and_its_preview(app, tmp_path):
+    """Section 11: the dropdown, then a piece of a board row in the pending pattern.
+
+    The preview takes no focus and no clicks, and a shape that fills its
+    frame is refused on the red line with the choice kept.
+    """
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QFormLayout
+
+    from madtracker.ui.settings import TEXTURE_FILLS_FRAME, SettingsDialog
+
+    d = SettingsDialog(app.store, app.data_dir, app.main)
+    d.show()
+    form = d.findChild(QFormLayout)
+    row, _ = form.getWidgetPosition(d.texture_label)
+    field = form.itemAt(row, QFormLayout.ItemRole.FieldRole).layout()
+    assert [field.itemAt(i).widget() for i in range(field.count())] == [
+        d.texture_combo,
+        d.texture_preview,
+    ]
+    preview = d.texture_preview
+    assert preview.focusPolicy() == Qt.FocusPolicy.NoFocus
+    assert preview.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    d.texture_combo.setCurrentIndex(d.texture_combo.findData("none"))
+    assert preview.shown is None
+    d.texture_combo.setCurrentIndex(d.texture_combo.findData("dots"))
+    assert preview.shown is not None
+    boxed = tmp_path / "boxed.svg"
+    boxed.write_bytes(
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        b'<rect width="10" height="10" fill="#000"/></svg>'
+    )
+    assert not d.choose_texture(boxed)
+    assert d.error.text() == TEXTURE_FILLS_FRAME
+    assert d.texture_combo.currentData() == "dots"
     d.close()
 
 
@@ -2753,6 +2846,239 @@ def test_a_lap_shows_on_the_card_as_a_chip(app, fmt):
     assert grid.card_for(eid).chip_text() == "−1 lap"
 
 
+def _settle():
+    from PySide6.QtWidgets import QApplication
+
+    for _ in range(3):
+        QApplication.processEvents()
+
+
+def _apart(card, width=None):
+    """Left to right: the name's start, the badge, the chip, the buttons; none over another."""
+    from madtracker.ui import style
+
+    chip, badge = card.chip_rect(width), card.badge_rect(width)
+    dots_left = card._dots_left(width)
+    if card.card.entry.color:
+        lead = style.MD + cards._line(cards.NAME_PT) + style.SM
+    else:
+        lead = card._name_left()
+    if chip is not None:
+        # The chip's one place: next to the lap buttons.
+        assert chip.right() + 1 + style.SM == dots_left
+        assert chip.left() > lead
+    if badge is not None:
+        assert badge.left() > lead
+        right = chip.left() if chip is not None else dots_left
+        assert badge.right() + 1 + style.SM == right
+    if width is None and card.laps:
+        assert card.lap_down.geometry().left() == dots_left
+
+
+def test_a_lap_chip_holds_its_place_as_a_place_is_clicked_and_recorded(app):
+    """The chip sits next to the lap buttons it belongs with; a place badge
+    is temporary and sits left of it, so a click for a place never slides
+    the chip, through a two-digit badge past the places too."""
+    from madtracker.ui import style
+
+    c = app
+    c.main.show()
+    select(c, POINTS)
+    grid = c.main.surface.cards
+    assert len(grid.cards) == 10
+    lap("12")(c)
+    _settle()
+    eid = c.live.roster.resolve("12")
+
+    def card():
+        return grid.card_for(eid)
+
+    assert card().badge_rect() is None
+    chip = card().chip_rect()
+    _apart(card())
+    # With no badge the name stops short of the chip.
+    assert card()._name_right() == chip.left() - style.SM
+    click("7", "12")(c)
+    assert card().badge_text() == "2"
+    assert card().chip_rect() == chip
+    badge = card().badge_rect()
+    assert badge.right() < chip.left()
+    # With a badge too the name stops short of the badge, left of the chip.
+    assert card()._name_right() == badge.left() - style.SM
+    _apart(card())
+    # Taken off, then clicked last: 10th, past the places, a gray two-digit pill.
+    click("12")(c)
+    click(*[b for b in B_RIDERS if b not in ("7", "12")], "12")(c)
+    assert card().badge_text() == "10" and card().card.past_awarded
+    assert card().toolTip() == cards.PAST_PLACES_TIP
+    assert card().chip_rect() == chip
+    _apart(card())
+    record(c)
+    _settle()
+    assert card().badge_rect() is None and not card().card.done
+    assert card().chip_rect() == chip
+
+
+def test_a_lap_taken_mid_sprint_moves_the_badge_and_never_the_chip(app):
+    """The badge is the one that gives way: a lap on a badged card puts the
+    chip in its place by the buttons and the badge left of it."""
+    from madtracker.ui import style
+
+    c = app
+    c.main.show()
+    select(c, POINTS)
+    click("4")(c)
+    _settle()
+    grid = c.main.surface.cards
+    eid = c.live.roster.resolve("4")
+    card = grid.card_for(eid)
+    assert card.chip_rect() is None
+    assert card.badge_rect().right() + 1 + style.SM == card._dots_left()
+    lap("4")(c)
+    _settle()
+    card = grid.card_for(eid)
+    assert card.badge_text() == "1"
+    _apart(card)
+    assert card.badge_rect().right() < card.chip_rect().left()
+
+
+def test_a_card_without_a_chip_gives_the_name_the_room_it_had(app):
+    """No chip: the name runs to the buttons, or to the badge while one shows."""
+    from madtracker.ui import style
+
+    c = app
+    c.main.show()
+    select(c, POINTS)
+    _settle()
+    grid = c.main.surface.cards
+    card = grid.card_for(c.live.roster.resolve("4"))
+    assert card.chip_rect() is None
+    assert card._name_right() == card._dots_left() - style.SM
+    click("4")(c)
+    card = grid.card_for(c.live.roster.resolve("4"))
+    assert card.chip_rect() is None
+    assert card.badge_rect().right() + 1 + style.SM == card._dots_left()
+    assert card._name_right() == card.badge_rect().left() - style.SM
+
+
+def test_a_team_cards_lap_chip_holds_its_place_as_a_place_is_clicked_and_recorded(app):
+    from madtracker.ui import style
+
+    c = app
+    c.main.show()
+    select(c, MADISON)
+    grid = c.main.surface.cards
+    lap("Blue")(c)
+    _settle()
+    eid = c.live.roster.resolve("Blue")
+
+    def card():
+        return grid.card_for(eid)
+
+    chip = card().chip_rect()
+    assert chip is not None and card().badge_rect() is None
+    assert card()._name_right() == chip.left() - style.SM
+    _apart(card())
+    click("Red", "Blue")(c)
+    assert card().badge_text() == "2"
+    assert card().chip_rect() == chip
+    assert card()._name_right() == card().badge_rect().left() - style.SM
+    _apart(card())
+    record(c)
+    _settle()
+    assert card().badge_rect() is None and card().chip_rect() == chip
+    # A team without a chip keeps the room it had.
+    red = grid.card_for(c.live.roster.resolve("Red"))
+    assert red.chip_rect() is None and red._name_right() == red._dots_left() - style.SM
+
+
+LONG_TEAM = "Stars and Stripes Racing"
+
+
+def grown_madison(c, teams: int) -> None:
+    """The walk's Madison grown to ``teams`` teams, the last one LONG_TEAM."""
+    from madtracker.control.formats import TEAM_COLORS
+
+    race_id = c.live.race_id
+    colors = list(TEAM_COLORS)
+    have = len(c.live.roster.ids)
+    for n in range(have, teams):
+        name = LONG_TEAM if n == teams - 1 else f"Squad {chr(ord('A') + n)}"
+        color = colors[n % len(colors)]
+        team = c.store.add_team(race_id, name, color=color, color_hex=TEAM_COLORS[color])
+        for k in range(2):
+            rider_id = c.store.add_rider(f"Rider{n:02d}{k}", f"Testname{n:02d}").rider_id
+            c.store.add_entry(c.event.event_id, rider_id, 100 + 2 * n + k, local_group="Group A")
+            c.store.add_race_entry(race_id, rider_id)
+            c.store.add_team_member(team.team_id, rider_id)
+    c.live.reload()
+    c.refresh()
+
+
+@pytest.mark.parametrize("teams", [12, 16, 24])
+@pytest.mark.parametrize("size", [(1366, 768), (1920, 1080)])
+def test_a_big_madisons_lap_chip_holds_its_place_through_two_digit_badges(
+    qapp, make_app, teams, size
+):
+    """A large Madison: a place past 9 is a pill, and it sits left of the chip as a circle does."""
+    from madtracker.ui.look import apply_look
+
+    apply_look(qapp)
+    c = make_app()
+    c.main.resize(*size)
+    c.main.show()
+    select(c, MADISON)
+    grown_madison(c, teams)
+    _settle()
+    grid = c.main.surface.cards
+    assert len(grid.cards) == teams
+    eid = c.live.roster.resolve(LONG_TEAM)
+    others = [t for t in c.live.roster.ids if t != eid]
+
+    def card():
+        return grid.card_for(eid)
+
+    lap(LONG_TEAM)(c)
+    _settle()
+    chip = card().chip_rect()
+    assert chip is not None and card().badge_rect() is None
+    for w in grid.cards:
+        _apart(w)
+    assert c.click(others[0])
+    assert c.click(eid)
+    assert card().badge_text() == "2"
+    assert card().chip_rect() == chip
+    _apart(card())
+    assert c.click(eid)
+    for t in others[1:11]:
+        assert c.click(t)
+    assert c.click(eid)
+    assert card().badge_text() == "12" and card().card.past_awarded
+    assert card().chip_rect() == chip
+    # Every card at the width the grid gives it, and at the narrowest it may.
+    for w in grid.cards:
+        _apart(w)
+        _apart(w, grid._want())
+    record(c)
+    _settle()
+    assert card().badge_rect() is None and card().chip_rect() == chip
+
+
+def test_chip_badge_and_buttons_stay_apart_at_the_narrowest_card_the_grid_gives(app):
+    """The grid never gives a card less than card_want_width; there the gray
+    two-digit badge, the chip, and the buttons still sit side by side."""
+    c = app
+    c.main.show()
+    select(c, POINTS)
+    lap("12")(c)
+    click(*[b for b in B_RIDERS if b != "12"], "12")(c)
+    _settle()
+    grid = c.main.surface.cards
+    card = grid.card_for(c.live.roster.resolve("12"))
+    assert card.badge_text() == "10" and card.card.past_awarded
+    _apart(card, grid._want())
+
+
 def test_a_chase_lap_before_the_finish_is_on_the_card_then_in_a_laps_column(app):
     from PySide6.QtCore import Qt
 
@@ -2774,6 +3100,78 @@ def test_a_chase_lap_before_the_finish_is_on_the_card_then_in_a_laps_column(app)
     row = next(i for i in range(t.rowCount()) if t.item(i, rider).text() == name)
     assert t.item(row, laps).text() == "+1"
     assert t.item(row, laps).textAlignment() & Qt.AlignmentFlag.AlignRight
+
+
+def _shown(c):
+    """The standings or start-list payload the board last took for the race on screen."""
+    return c.board._shown[c.live.race_id]
+
+
+def test_the_madison_board_has_a_start_list_then_a_table_that_plays_scoring(app):
+    c = app
+    c.set_board_live(True)
+    select(c, MADISON)
+    # The start list is the layout before any score, with nothing scored.
+    assert c.board.layout_name() == "pre_race"
+    assert getattr(_shown(c), "scored", None) is None
+
+    click("Blue", "Red")(c)
+    record(c)
+    # Record Sprint turns the board to the table, which plays the sprint
+    # itself.
+    assert c.board.layout_name() == "madison"
+    data = _shown(c)
+    assert data.scored.kind == "sprint"
+    assert list(data.scored.keys) == [
+        tuple(str(b) for b in c.live.roster.get(c.live.roster.resolve(t)).bibs)
+        for t in ("Blue", "Red")
+    ]
+
+    lap("Orange")(c)
+    assert c.board.layout_name() == "madison"
+    data = _shown(c)
+    assert data.scored.kind == "lap_gained"
+
+    c.rider_action(c.live.roster.resolve("Yellow"), "lap_lost")
+    assert c.board.layout_name() == "madison"
+    data = _shown(c)
+    assert data.scored.kind == "lap_lost"
+
+    # Undo takes the score back and the board keeps the table, with
+    # nothing new to play.
+    assert c.undo()
+    assert c.board.layout_name() == "madison"
+    assert _shown(c).scored is None
+
+
+@pytest.mark.parametrize("row", [POINTS, TEMPO], ids=["points", "tempo"])
+def test_the_points_board_has_a_start_list_then_a_table_that_plays_scoring(app, row):
+    c = app
+    c.set_board_live(True)
+    select(c, row)
+    assert c.board.layout_name() == "pre_race"
+    assert getattr(_shown(c), "scored", None) is None
+    click("12", "7")(c)
+    record(c)
+    # Record Sprint turns the board to the table, which plays the sprint
+    # itself: each rider that scored, by bib, in place order (a Tempo
+    # Race's sprint scores its winner alone).
+    assert c.board.layout_name() == "sprint_points"
+    data = _shown(c)
+    awarded = [("12",), ("7",)] if row == POINTS else [("12",)]
+    assert data.scored.kind == "sprint" and list(data.scored.keys) == awarded
+    # The chip the table plays reads the rider's sprint points: a Tempo
+    # Race's winner scores +1.
+    winner = next(r for r in data.rows if r.entry.bibs == ["12"])
+    assert [s for s in winner.sprints if s is not None][-1] == (1 if row == TEMPO else 10)
+    lap("33")(c)
+    data = _shown(c)
+    assert data.scored.kind == "lap_gained" and list(data.scored.keys) == [("33",)]
+    # Undo takes the lap back and the board keeps the table, with
+    # nothing new to play.
+    assert c.undo()
+    assert c.board.layout_name() == "sprint_points"
+    assert _shown(c).scored is None
 
 
 def test_a_madison_team_card_has_the_lap_buttons_and_an_elimination_card_does_not(app):

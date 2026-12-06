@@ -7,9 +7,9 @@ glance; a team card shows the color and the team's name on one line,
 as a rider card shows its plate and name: its riders are listed in the
 standings beside the cards. The badge is the place a click gave it in the
 sprint being built, just left of the card's buttons so they never
-overlap. The actions button is a full-height strip along the card's
-right edge, a target as big as the card allows without stealing the
-card's own click; it opens the actions on that rider, and so does a
+overlap, or just left of the lap chip when the card has one. The
+actions button is a full-height strip along the card's right edge, a
+target as big as the card allows without stealing the card's own click; it opens the actions on that rider, and so does a
 right-click (or a long press) anywhere on the card, as a second way to
 the same visible menu and never the only one; the
 right button never places. Where laps count, +1 and −1 buttons sit beside
@@ -17,8 +17,10 @@ the strip: a lap is routine in a points race or a madison and
 earns one click, so the menu keeps only the rare actions and each
 action has one place. A rider with laps gained or lost shows them as a
 chip beside the name, because before the finish the rider has no row in
-the result to show them. The rest of the card opens no menu on a left
-click, because that click is the entry.
+the result to show them. The chip sits next to the lap buttons it
+belongs with and never moves, so a click for a place does not slide it.
+The rest of the card opens no menu on a left click, because that click
+is the entry.
 
 A rider placed, out, or marked keeps a done card in the same slot until
 the result completes, so no card moves under the scorer's finger: the
@@ -496,7 +498,7 @@ class RiderCard(OneClickButton):
         return str(self.card.badge)
 
     def badge_rect(self, width: int | None = None) -> QRect | None:
-        """The place badge, left of the card's buttons so they never overlap.
+        """The place badge, left of the card's buttons, or of the lap chip, so they never overlap.
 
         A circle; a pill as tall when the text needs more width ("10").
         A done card's status sits here as a chip, right-aligned where the
@@ -513,7 +515,12 @@ class RiderCard(OneClickButton):
         r = badge_side()
         metrics = QFontMetrics(style.ui_font(NAME_PT - 2, bold=True))
         w = max(r, metrics.horizontalAdvance(self.badge_text()) + style.SM * 2)
-        bx = self._dots_left(width) - style.SM - w
+        # The chip belongs with the lap buttons, so it holds the right; the
+        # badge is temporary and gives way, left of the chip. A lap taken
+        # or cleared while a badge shows moves the badge, never the chip.
+        chip = self.chip_rect(width)
+        right = chip.left() if chip is not None else self._dots_left(width)
+        bx = right - style.SM - w
         by = (self.height() - r) // 2
         return QRect(bx, by, w, r)
 
@@ -524,14 +531,16 @@ class RiderCard(OneClickButton):
         return lap_words(self.card.laps)
 
     def chip_rect(self, width: int | None = None) -> QRect | None:
-        """The lap chip, left of the badge on the name's line; the name gives way, never the chip."""
+        """The lap chip on the name's line, next to the lap buttons.
+
+        The name and the badge give way to it, never the chip.
+        """
         text = self.chip_text()
         if not text:
             return None
         size = chip_size(text)
         w, h = size.width(), size.height()
-        badge = self.badge_rect(width)
-        right = (badge.left() if badge is not None else self._dots_left(width)) - style.SM
+        right = self._dots_left(width) - style.SM
         line_top = (self.height() - _line(NAME_PT)) // 2
         line_h = _line(NAME_PT)
         return QRect(right - w, line_top + (line_h - h) // 2, w, h)
@@ -544,7 +553,7 @@ class RiderCard(OneClickButton):
         return self._dots_left(width) - style.SM
 
     def _name_right(self, width: int | None = None) -> int:
-        """Where the name or the team's name stops: short of the chip, else of the badge."""
+        """Where the name or the team's name stops: short of the badge, else of the chip."""
         chip = self.chip_rect(width)
         if chip is not None:
             return min(chip.left() - style.SM, self._text_right(width))
