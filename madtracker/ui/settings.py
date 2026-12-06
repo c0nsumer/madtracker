@@ -82,7 +82,9 @@ TEXTURE_FILLS_FRAME = (
 # the board's does.
 TEXTURE_PREVIEW_W = 200
 BOARD_ROW_W = 1840
-LOGO_TIP = "A PNG with a transparent background and light artwork; it is scaled to the scoreboard."
+LOGO_TIP = (
+    "A PNG with a transparent background and light artwork. Will be scaled to the scoreboard."
+)
 # An invented venue, as every other field shows an example value.
 NAME_PLACEHOLDER = "Lakeside Track Cycling"
 
@@ -312,8 +314,8 @@ class SettingsDialog(QDialog):
         # chosen, and the extra copy is off until one is.
         self.backup = QLineEdit(str(store.get_setting(venue.BACKUP_KEY, "") or ""))
         self.backup.setToolTip(
-            f"Backups always go to {data_dir / 'backups'}; a folder chosen here, such as a"
-            " USB stick, gets a copy when the program closes and on Backup Now..."
+            f"Backups always go to {data_dir / 'backups'}. A folder chosen here gets a copy"
+            " when the program closes and via Backup Now..."
         )
         pick_backup = QPushButton("Choose...")
         pick_backup.clicked.connect(self._pick_backup)

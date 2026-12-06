@@ -221,7 +221,6 @@ class Surface(QFrame):
         side = round(style.TOUCH * 0.55)
         self.task_dots.setIcon(mdi("dots-horizontal", side, style.DIM))
         self.task_dots.setIconSize(QSize(side, side))
-        self.task_dots.setToolTip("The race's own actions")
         self.task_dots.clicked.connect(lambda: self.open_race_actions())
         self.task_dots.setVisible(False)
         task_row = QHBoxLayout()
@@ -245,7 +244,6 @@ class Surface(QFrame):
         self.cancel_button = OneClickButton("Cancel")
         self.cancel_button.setMinimumHeight(PRIMARY_H)
         self.cancel_button.setFont(style.ui_font(13))
-        self.cancel_button.setToolTip("Leave the sprint as it was scored")
         self.cancel_button.clicked.connect(self.cancel_requested)
         self.record_button = primary_button("Record Sprint")
         self.record_button.clicked.connect(self.record_requested)
@@ -253,7 +251,7 @@ class Surface(QFrame):
         # that completes the order, so it sits where the scorer's hand
         # already goes.
         self.rest_button = primary_button(REST_TOGETHER_LABEL)
-        self.rest_button.setToolTip("The riders still unplaced share the next place")
+        self.rest_button.setToolTip("All riders share the next place")
         self.rest_button.clicked.connect(self.rest_together_requested)
         self.final_button = primary_button("Mark Final")
         self.final_button.clicked.connect(self.final_requested)

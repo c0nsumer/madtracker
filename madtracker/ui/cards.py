@@ -85,7 +85,7 @@ WHITE = QColor("#ffffff")
 PLATE = QColor(style.INK)
 # A place badge past the places a sprint awards, in the window's disabled gray.
 PAST_PLACES_BADGE = style.DISABLED_INK
-PAST_PLACES_TIP = "Past the places this sprint awards: no points. Click to take it off."
+PAST_PLACES_TIP = "Past the places this sprint awards: receives no points."
 PLATE_DIGITS = WHITE
 # A rider with no bib yet: an empty plate with a dashed edge.
 PLATE_EDGE = QColor("#b8bec7")

@@ -65,7 +65,7 @@ STATUS_WORD = {"running": "Racing", "provisional": "Provisional", "final": "Fina
 EDIT = "Edit"
 SCORE = "Score"
 MODE_ICON_PX = 18
-NO_EVENT_TIP = "No event yet. File > New Event..."
+NO_EVENT_TIP = "No event defined. File > New Event..."
 
 
 @dataclass(frozen=True)
