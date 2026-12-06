@@ -38,6 +38,10 @@ SIDE_FADE_MS = 300
 # new totals come in a beat apart rather than one after another.
 STEP_GAP_MS = 350
 REORDER_MS = 500
+# How long the Madison's place column holds after the motion before it
+# ends, before it glides to a new wording: a glide that started in the
+# frame the rows stopped would read as a second reorder.
+GLIDE_BEAT_MS = 300
 # Queue speed while two or more plays wait behind the one playing, so a
 # burst of sprints catches up to the newest totals.
 RUSH = 2.0
@@ -213,11 +217,17 @@ class ScoreQueue:
         # Real time the last play ended, None while one plays or none has.
         self._ended: float | None = None
 
-    def push(self, play: Play, now: float) -> None:
+    def push(self, play: Play, now: float, wait: float = 0.0) -> None:
+        """Queue ``play``; one that starts at once holds its first frame ``wait`` ms first.
+
+        A held play is busy and draws the table it starts from, with no
+        chip, so whatever must finish before its first chip finishes on
+        that table.
+        """
         self._advance(now)
         if self._playing is None:
             self._playing = play
-            self._elapsed = 0.0
+            self._elapsed = -max(0.0, wait)
             self._synced = now
             self._ended = None
         else:

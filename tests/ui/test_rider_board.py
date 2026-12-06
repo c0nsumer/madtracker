@@ -996,9 +996,13 @@ def test_a_status_change_mid_sequence_leaves_the_rider_play_running(
     assert w.grab().toImage() == fresh.grab().toImage()
 
 
-def under(marks, heading: str, y: float) -> dict[str, float]:
-    """The figures right-aligned under ``heading`` on the row through ``y``, each at its faintest."""
-    right = next(r.right() for s, r, _op in marks if s == heading)
+def under(marks, heading: str, y: float, right: float | None = None) -> dict[str, float]:
+    """The figures right-aligned under ``heading`` on the row through ``y``, each at its faintest.
+
+    ``right`` is the heading's right edge, for a frame that does not draw it.
+    """
+    if right is None:
+        right = next(r.right() for s, r, _op in marks if s == heading)
     return faintest(
         marks,
         lambda s, r: s != heading and abs(r.right() - right) < 1 and abs(r.center().y() - y) < 2,
@@ -1080,17 +1084,19 @@ def test_a_penalty_crossfades_its_figure_as_the_chip_slams(qtbot, monkeypatch):
     marks = record_opacities(monkeypatch)
     prev = table(12)
     data = scored(prev, {1: -5}, kind="penalty", penalties={1: -5})
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
+    # The heading stands to one edge, and early in the opening it is not drawn yet.
+    right = next(r.right() for s, r, _op in marks if s == "PENALTY")
     w, clock = playing(qtbot, prev)
     w.set_layout("sprint_points", data)
     at = painted_at(w, clock, marks, 100)
-    penalty = under(at, "PENALTY", row_y(at, 1))
+    penalty = under(at, "PENALTY", row_y(at, 1), right)
     assert set(penalty) == {"−5"} and 0 < penalty["−5"] < 1
     assert [c[0] for c in chips] == ["−5"]
     at = painted_at(w, clock, marks, scorebug.SIDE_FADE_MS)
     assert under(at, "PENALTY", row_y(at, 1)) == {"−5": 1.0}
     assert "53" not in strings(at)
     painted_at(w, clock, marks, 5000)
-    fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
     assert w.grab().toImage() == fresh.grab().toImage()
 
 
@@ -1158,6 +1164,82 @@ def test_the_first_penalty_glides_its_column_open_and_an_undo_glides_it_shut(
     assert any(0 < op < 1 for s, op, _dx in looks if s == "PENALTY")
     frame(w, clock, drawn, 12000)
     fresh = render(qtbot, "sprint_points", copy.deepcopy(prev))
+    assert w.grab().toImage() == fresh.grab().toImage()
+
+
+def test_the_penalty_heading_is_never_cut_or_drawn_under_laps_as_its_column_glides(
+    qtbot, monkeypatch
+):
+    """In every frame of the PENALTY column opening and closing, the heading
+    is the whole word or not drawn, and while it and LAPS both show, their
+    ink never meets. It fades in over the last part of the opening and out
+    over the first part of the closing."""
+    from PySide6.QtGui import QFontMetricsF
+
+    from ui.board_helpers import ink
+
+    marks = record_paint(monkeypatch)
+    prev = table(8)
+    w, clock = playing(qtbot, prev)
+    first = scored(prev, {1: -5}, kind="penalty", penalties={1: -5})
+
+    def heading(s: str):
+        found = [(r, op, f) for t_, r, op, f, *_ in marks if t_ == s and op > 0]
+        return found[0] if found else None
+
+    def check(start: float, end: float) -> list[float]:
+        strengths, at = [], start
+        while at <= end:
+            clock.advance(at - clock.now())
+            marks.clear()
+            w.grab()
+            pen, laps = heading("PENALTY"), heading("LAPS")
+            strengths.append(pen[1] if pen else 0.0)
+            if pen is not None:
+                rect, op, f = pen
+                assert rect.width() >= QFontMetricsF(f).horizontalAdvance("PENALTY"), at
+                if op > 0.02 and laps is not None:
+                    assert not ink("PENALTY", rect, f).intersects(ink("LAPS", laps[0], laps[2]))
+            at += 16
+        return strengths
+
+    w.set_layout("sprint_points", first)
+    opening = check(0, scorebug.SIDE_FADE_MS + 32)
+    assert opening[0] == 0 and opening[-1] == 1 and sum(0 < k < 1 for k in opening) >= 2
+    # Not drawn over the first part of the opening, while LAPS still slides under it.
+    assert opening[len(opening) // 3] == 0
+    clock.advance(5000 - clock.now())
+    w.grab()
+    w.set_layout("sprint_points", replace(copy.deepcopy(prev), scored=None))
+    closing = check(5000, 5000 + scorebug.REORDER_MS + 16)
+    assert closing[0] == 1 and closing[-1] == 0 and sum(0 < k < 1 for k in closing) >= 2
+
+
+def test_the_undo_of_the_sprint_that_decided_the_race_moves_quietly(qtbot, drawn, monkeypatch):
+    """The rider table's Undo of its final sprint slides the rows back as
+    any Undo does, never in one frame, and rests as a fresh board."""
+    chips = record_score_chips(monkeypatch)
+    prev = table(9)
+    decided = scored(prev, {8: 30}, status="Provisional")
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", decided)
+    at = frame(w, clock, drawn, 6000)
+    was = at[name(8)][0].center().y()
+    chips.clear()
+    w.set_layout("sprint_points", replace(copy.deepcopy(prev), scored=None))
+    page = w.pages["sprint_points"]
+    ys, ms = [], 6000.0
+    while ms <= 6000 + scorebug.REORDER_MS + 16:
+        ys.append(frame(w, clock, drawn, ms)[name(8)][0].center().y())
+        ms += 16
+    assert not chips
+    fresh = render(qtbot, "sprint_points", copy.deepcopy(prev))
+    drawn.clear()
+    fresh.grab()
+    back = next(r.center().y() for s, r, *_ in drawn if s == name(8))
+    assert back > was + 100
+    assert_glides(ys, was, back)
+    assert not page.scoring_now()
     assert w.grab().toImage() == fresh.grab().toImage()
 
 
@@ -1405,9 +1487,9 @@ def bare(img: QImage) -> QImage:
 def test_no_place_is_in_the_accent_until_the_first_score_has_made_a_leader(
     qtbot, drawn, monkeypatch
 ):
-    """The table comes in from the start list at 0, where the first row's
-    "1" leads nothing: no place is in the accent and no row has a bar.
-    The accent and the leader's bar arrive as the last total rises in."""
+    """The table comes in from the start list at 0, with no places and no
+    bar: nobody leads yet. The places, the leader's in the accent, and the
+    leader's bar arrive as the last total rises in."""
     from madtracker.board import scorebug
     from madtracker.board import theme as t
 
@@ -1422,9 +1504,9 @@ def test_no_place_is_in_the_accent_until_the_first_score_has_made_a_leader(
         return shown, [b["color"] for b in bands]
 
     shown, colors = bars(rows_in)
-    assert shown["1"][2] == t.TEXT.name() and colors == [None] * 9
+    assert "1" not in shown and colors == [None] * 9
     shown, colors = bars(intro_end() + 100)
-    assert shown["1"][2] == t.TEXT.name() and colors == [None] * 9
+    assert "1" not in shown and colors == [None] * 9
     at, colors = bars(intro_end() + SETTLED)
     assert at["1"][2] == t.ACCENT.name() and at["2"][2] == t.TEXT.name()
     assert colors.count(t.ACCENT.name()) == 1 and colors.count(None) == 8
@@ -1614,7 +1696,7 @@ def test_a_long_field_comes_in_on_the_page_that_holds_the_first_scorers(qtbot, d
     page = w.pages["sprint_points"]
     at = frame(w, clock, drawn, intro_end(9) - 1)
     assert order(at, list(range(18))) == [12, 14, 1, 0, 2, 3, 4, 5, 6]
-    assert {"1", "9"} <= set(at) and "18" not in at
+    assert not {"1", "9", "18"} & set(at)
     for ms in (50, scorebug.STEP_GAP_MS + 100, 2 * scorebug.STEP_GAP_MS + 100, SETTLED):
         frame(w, clock, drawn, intro_end(9) + ms)
     assert list(dict.fromkeys(c[0] for c in chips)) == ["+5", "+3", "+2"]
@@ -1633,7 +1715,7 @@ def test_a_first_lap_lost_brings_a_long_table_in_on_the_page_that_holds_it(
     page = w.pages["sprint_points"]
     at = frame(w, clock, drawn, intro_end(9) - 1)
     assert order(at, list(range(18))) == [*range(10, 18), 3]
-    assert {"10", "18"} <= set(at)
+    assert "18" not in at
     frame(w, clock, drawn, intro_end(9) + 50)
     assert [c[0] for c in chips] == ["−20"]
     frame(w, clock, drawn, intro_end(9) + SETTLED)
@@ -1686,32 +1768,52 @@ def test_the_first_sprint_comes_in_in_its_standings_order_and_plays_down_the_lis
     assert order(at, list(range(9)))[0] == 8 and not page.scoring_now()
 
 
-def test_the_first_sprints_places_turn_as_its_last_total_lands(qtbot, drawn, monkeypatch):
-    """The zero table numbers its rows down the page with no leader. With
-    no slide to carry them, the places turn as the last total rises in:
-    a tie's second "2" gives way to "1" then, and "1" takes the accent."""
+def test_the_first_sprints_places_fade_in_from_blank_as_its_last_total_lands(
+    qtbot, drawn, monkeypatch
+):
+    """The zero table shows no places: every rider is level at 0, so there
+    is no order to state. As the last total rises in, the places fade in
+    from blank, all at one strength, the tie's two "1"s and never a "2",
+    the leader's in the accent; then the table rests as a fresh board, its
+    place column where it stood all along."""
     from madtracker.board import scorebug
     from madtracker.board import theme as t
 
-    looks = record_looks(monkeypatch)
     w, clock, data = turning(qtbot, 9, {6: 3, 3: 3})
     data.rows[1].rank = 1
-    w.set_layout("sprint_points", data)
-    rising = intro_end() + scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS + scorebug.SWAP_MS / 2
-    at = frame(w, clock, drawn, intro_end() - 1)
-    assert at["1"][2] == t.TEXT.name()
-    assert [s for s in strings(drawn) if s in ("1", "2")] == ["1", "2"]
-    looks.clear()
-    frame(w, clock, drawn, rising)
-    first = next(c for s, _r, _px, c in drawn if s == "1")
-    assert first not in (t.TEXT.name(), t.ACCENT.name())
-    # The second row's "2" has gone before its "1" comes in.
-    assert not [op for s, op, _dx in looks if s == "2"]
-    ones = sorted(op for s, op, _dx in looks if s == "1")
-    assert len(ones) == 2 and 0 < ones[0] < 1 == ones[1]
-    clock.advance(scorebug.SWAP_MS)
-    assert not w.pages["sprint_points"].scoring_now()
+    marks = record_paint(monkeypatch)
     fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
+    column = next(r for s, r, *_ in marks if s == "#")
+
+    def places() -> list[tuple[str, float]]:
+        return [
+            (s, op)
+            for s, r, op, *_ in marks
+            if s != "#" and r.x() == column.x() and r.width() == column.width()
+        ]
+
+    rest = sorted(s for s, _op in places())
+    assert rest == ["1", "1", "3", "4", "5", "6", "7", "8", "9"]
+    w.set_layout("sprint_points", data)
+    land = intro_end() + scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS
+    strengths, at = [], 0.0
+    while at <= land + scorebug.SWAP_MS + 16:
+        clock.advance(at - clock.now())
+        marks.clear()
+        drawn.clear()
+        w.grab()
+        shown = places()
+        if at <= land:
+            assert not shown, at
+        else:
+            assert sorted(s for s, _op in shown) == rest, at
+            assert len({op for _s, op in shown}) == 1, at
+            strengths.append(shown[0][1])
+            inks = {c for s, r, _px, c in drawn if s == "1" and r.x() == column.x()}
+            assert inks == {t.ACCENT.name()}, at
+        at += 16
+    assert strengths == sorted(strengths) and 0 < strengths[0] < 0.5 and strengths[-1] == 1.0
+    assert not w.pages["sprint_points"].scoring_now()
     assert w.grab().toImage() == fresh.grab().toImage()
 
 

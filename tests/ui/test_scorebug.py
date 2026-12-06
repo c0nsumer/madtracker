@@ -269,3 +269,14 @@ def test_ended_at_is_when_the_last_play_ended_whenever_it_is_asked():
     assert late.ended_at(end + 4000) == end
     early.push(p1, now=end + 5000)
     assert early.ended_at(end + 5001) is None
+
+
+def test_a_held_play_is_busy_on_its_first_frame_and_starts_after_its_wait():
+    """A play told to wait holds the table it starts from, with no chip, then plays whole."""
+    q = ScoreQueue()
+    q.push(play(Step(A, 23, 28, 1, 1)), now=0, wait=400)
+    held = q.frame(399)
+    assert q.busy(399) and not held.chips and held.totals[A] == 23
+    assert q.frame(400).chips == {A: 0}
+    assert q.frame(400 + LAND - 1) is not None and q.frame(400 + LAND + 1) is None
+    assert q.ended_at(1000) == 400 + LAND

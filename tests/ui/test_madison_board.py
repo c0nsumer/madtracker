@@ -2644,9 +2644,12 @@ def test_a_status_change_mid_sequence_leaves_it_playing(qtbot, drawn, monkeypatc
     assert at_rest_as(qtbot, w, last)
 
 
-def test_an_undo_after_a_reopen_mid_sequence_shows_the_table_before_the_sprint(
+def test_an_undo_after_a_reopen_mid_sequence_moves_quietly_to_the_table_before_the_sprint(
     qtbot, drawn, monkeypatch
 ):
+    """The Undo of the sprint that decided the race, after a Reopen, as the
+    sprint plays: the play stops, and the table moves quietly to the one
+    before the sprint, as any Undo mid-sequence does."""
     chips = record_chips(monkeypatch)
     prev = standings(5)
     data = scored(prev, {"Red": 5, "Orange": 3}, status="Provisional")
@@ -2661,11 +2664,18 @@ def test_an_undo_after_a_reopen_mid_sequence_shows_the_table_before_the_sprint(
     w.set_layout("madison", copy.deepcopy(prev))
     chips.clear()
     frame(w, clock, drawn, 400)
+    assert page.scoring_now() and page._queue.playing(clock.now()).quiet and not chips
+    frame(w, clock, drawn, 300 + scorebug.REORDER_MS + 16)
     assert not page.scoring_now() and not chips
     assert at_rest_as(qtbot, w, prev)
 
 
-def test_a_status_change_with_a_correction_mid_sequence_shows_at_once(qtbot, drawn, monkeypatch):
+def test_a_status_change_with_a_correction_mid_sequence_moves_quietly_then_glides(
+    qtbot, drawn, monkeypatch
+):
+    """Mark Final with a correction as the deciding sprint plays: the play
+    stops and the table moves quietly, its places held as numbers, and the
+    place column glides to ordinals a beat after the move ends."""
     chips = record_chips(monkeypatch)
     prev = standings(5)
     data = scored(prev, {"Red": 5, "Orange": 3}, status="Provisional")
@@ -2676,12 +2686,14 @@ def test_a_status_change_with_a_correction_mid_sequence_shows_at_once(qtbot, dra
     final = status_only(data, "Final")
     final.rows[-1].total += 1
     w.set_layout("madison", final)
-    assert not page.scoring_now()
+    assert page.scoring_now() and page._queue.playing(clock.now()).quiet
     chips.clear()
-    frame(w, clock, drawn, scorebug.STEP_GAP_MS + 100)
-    assert not chips
-    # The places glide to their ordinals from the moment the status came.
-    frame(w, clock, drawn, 200 + scorebug.REORDER_MS)
+    at = frame(w, clock, drawn, 200 + scorebug.REORDER_MS / 2)
+    assert not chips and not ORDINALS & set(at)
+    moved = 200 + scorebug.REORDER_MS
+    at = frame(w, clock, drawn, moved + scorebug.GLIDE_BEAT_MS - 16)
+    assert not ORDINALS & set(at)
+    frame(w, clock, drawn, moved + scorebug.GLIDE_BEAT_MS + scorebug.REORDER_MS + 16)
     assert at_rest_as(qtbot, w, final)
 
 
@@ -2801,7 +2813,8 @@ def test_a_race_decided_mid_sprint_holds_its_place_column_then_glides_it_to_ordi
         decided = status_only(scored(prev, changes, status="After Sprint 3 of 4"), "Provisional")
         w.set_layout("madison", decided)
         start = 300
-    frames = frames_through(w, clock, drawn, chips, start, THREE_LAND + scorebug.REORDER_MS + 16)
+    end = THREE_LAND + scorebug.GLIDE_BEAT_MS + scorebug.REORDER_MS + 16
+    frames = frames_through(w, clock, drawn, chips, start, end)
     assert not page.scoring_now()
     assert any(chip for _ms, _seen, chip, _playing in frames)
     for ms, seen, chip, playing_now in frames:
@@ -2844,6 +2857,155 @@ def test_a_reopened_race_glides_its_place_column_back_to_numbers(qtbot, drawn, m
     assert_glides(xs, before, after)
     assert any({"1", "1st"} <= set(seen) for _ms, seen, *_ in frames)
     assert at_rest_as(qtbot, w, copy.deepcopy(running))
+
+
+def test_the_undo_of_the_sprint_that_decided_the_race_moves_quietly_then_glides_back(
+    qtbot, drawn, monkeypatch
+):
+    """The Undo of the final sprint: the rows slide back and the totals dip
+    to the ones that stand, with no frame a cut, while the places keep
+    their ordinals and the place column holds still. A beat after the move
+    ends, the place column glides back to numbers, and the table rests as
+    a fresh board fed the Undo's payload."""
+    chips = record_chips(monkeypatch)
+    marks = record_opacities(monkeypatch)
+    prev = standings(5, status="After Sprint 3 of 4")
+    decided = scored(prev, {"Orange": 10, "Yellow": 8}, status="Provisional")
+    w, clock = playing(qtbot, prev)
+    page = w.pages["madison"]
+    w.set_layout("madison", decided)
+    at = frame(w, clock, drawn, 10000)
+    assert not page.scoring_now() and "2nd" in at
+    was_y, was_x = at["Kowalczyk"][0].center().y(), name_x(at)
+    total_right = at["21"][0].right()
+    start = clock.now()
+    w.set_layout("madison", copy.deepcopy(prev))
+    moved = start + scorebug.REORDER_MS
+    end = moved + scorebug.GLIDE_BEAT_MS + scorebug.REORDER_MS
+    ys, xs, totals, at_ms = [], [], [], start
+    while at_ms <= end + 16:
+        chips.clear()
+        marks.clear()
+        seen = frame(w, clock, drawn, at_ms)
+        assert not chips, at_ms
+        if at_ms <= moved + 16:
+            ys.append(seen["Kowalczyk"][0].center().y())
+            keep = lambda s, r: s in ("21", "11") and abs(r.right() - total_right) < 1  # noqa: E731
+            totals.append(strongest(marks, keep))
+        if at_ms <= moved + scorebug.GLIDE_BEAT_MS:
+            assert name_x(seen) == was_x and "2nd" in seen, at_ms
+        xs.append(name_x(seen))
+        at_ms += 16
+    fresh = render(qtbot, "madison", copy.deepcopy(prev))
+    drawn.clear()
+    fresh.grab()
+    back_y = next(r.center().y() for s, r, *_ in drawn if s == "Kowalczyk")
+    back_x = next(r.x() for s, r, *_ in drawn if s == "Okafor")
+    assert back_y > was_y + 100
+    assert_glides(ys, was_y, back_y)
+    assert_dips(totals, "21", "11")
+    assert back_x < was_x - 100
+    assert_glides(xs, was_x, back_x)
+    assert not page.scoring_now()
+    assert at_rest_as(qtbot, w, copy.deepcopy(prev))
+
+
+def test_the_place_column_glides_a_beat_after_the_play_and_eases_in(qtbot, drawn, monkeypatch):
+    """The final sprint, with no reorder: the place column holds still for
+    GLIDE_BEAT_MS after the last total lands, then glides, its first frames
+    slower than its middle ones, and reaches the decided look inside a second."""
+    chips = record_chips(monkeypatch)
+    prev = standings(5)
+    decided = scored(prev, {"Red": 5, "Orange": 3, "Yellow": 2}, status="Provisional")
+    w, clock = playing(qtbot, prev)
+    before = name_x(frame(w, clock, drawn, 0))
+    w.set_layout("madison", decided)
+    glide = THREE_LAND + scorebug.GLIDE_BEAT_MS
+    frames = frames_through(w, clock, drawn, chips, 0, glide + scorebug.REORDER_MS + 16)
+    xs = {ms: name_x(seen) for ms, seen, *_ in frames}
+    assert all(x == before for ms, x in xs.items() if ms <= glide)
+    moving = [xs[ms + 16] - xs[ms] for ms in xs if glide <= ms and ms + 16 in xs]
+    steps = [abs(d) for d in moving]
+    mid = len(steps) // 2
+    assert steps[0] < steps[mid] / 4 and steps[1] < steps[mid] / 2
+    assert steps[-1] < steps[mid] / 4
+    assert glide + scorebug.REORDER_MS - THREE_LAND < 1000
+    assert at_rest_as(qtbot, w, copy.deepcopy(decided))
+
+
+def test_a_play_that_comes_while_the_place_column_glides_waits_for_it(qtbot, drawn, monkeypatch):
+    """End Race Early, its Undo 200 ms in, and a sprint 100 ms after that:
+    the place column finishes its glide back before the sprint's first
+    chip, so no column moves in a frame that draws a chip; the chip waits
+    only for the rest of the glide (here 400 ms of it). The table rests as
+    a fresh board."""
+    chips = record_chips(monkeypatch)
+    prev = standings(5)
+    w, clock = playing(qtbot, prev)
+    frame(w, clock, drawn, 0)
+    w.set_layout("madison", status_only(prev, "Provisional"))
+    frame(w, clock, drawn, 200)
+    w.set_layout("madison", status_only(prev, "After Sprint 2 of 4"))
+    frame(w, clock, drawn, 300)
+    data = scored(prev, {"Black": 40, "Orange": 9}, status="After Sprint 3 of 4")
+    w.set_layout("madison", data)
+    frames = frames_through(w, clock, drawn, chips, 300, 300 + 4000)
+    first = next(ms for ms, _seen, chip, _p in frames if chip)
+    assert first - 300 <= scorebug.REORDER_MS
+    xs = [name_x(seen) if "Okafor" in seen else None for _ms, seen, *_ in frames]
+    for i, (ms, _seen, chip, _p) in enumerate(frames):
+        if chip and i:
+            assert xs[i] == xs[i - 1], ms
+    assert not w.pages["madison"].scoring_now()
+    assert at_rest_as(qtbot, w, copy.deepcopy(data))
+
+
+@pytest.mark.parametrize("kind", ["sprint", "lap_gained"])
+def test_the_first_scores_places_fade_in_from_blank_as_its_last_total_lands(
+    qtbot, drawn, monkeypatch, kind
+):
+    """The zero table shows no places, since every team is level at 0. As
+    the last total rises in, the places fade in from blank, all at one
+    strength, the leader's in the accent, in the column the table keeps at
+    rest; then the table rests as a fresh board."""
+    from madtracker.board import theme as t
+
+    w, clock, _prev, data = turning(qtbot)
+    if kind == "lap_gained":
+        data = scored(zero_table(5), {"Red": 20}, kind="lap_gained", laps={"Red": 1})
+    marks = record_paint(monkeypatch)
+    fresh = render(qtbot, "madison", copy.deepcopy(data))
+    column = min((r for s, r, *_ in marks if s == "1"), key=lambda r: r.x())
+
+    def places() -> list[tuple[str, float]]:
+        return [
+            (s, op) for s, r, op, *_ in marks if r.x() == column.x() and r.width() == column.width()
+        ]
+
+    rest = sorted(s for s, _op in places())
+    assert rest == ["1", "2", "3", "4", "5"]
+    w.set_layout("madison", data)
+    steps = len(data.scored.keys)
+    land = turn_ms() + (steps - 1) * scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS
+    strengths, at = [], 0.0
+    while at <= land + scorebug.SWAP_MS + 16:
+        clock.advance(at - clock.now())
+        marks.clear()
+        drawn.clear()
+        w.grab()
+        shown = places()
+        if at <= land:
+            assert not shown, at
+        else:
+            assert sorted(s for s, _op in shown) == rest, at
+            assert len({op for _s, op in shown}) == 1, at
+            strengths.append(shown[0][1])
+            inks = {c for s, r, _px, c in drawn if s == "1" and r.x() == column.x()}
+            assert inks == {t.ACCENT.name()}, at
+        at += 16
+    assert strengths == sorted(strengths) and 0 < strengths[0] < 0.5 and strengths[-1] == 1.0
+    assert not w.pages["madison"].scoring_now()
+    assert w.grab().toImage() == fresh.grab().toImage()
 
 
 def test_a_headless_board_words_a_decided_race_at_once(qtbot, drawn):
