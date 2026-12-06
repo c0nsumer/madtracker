@@ -11,7 +11,18 @@ from PySide6.QtGui import QColor, QImage, QPainter
 from madtracker.board import payloads as P
 from madtracker.board import sample, scorebug
 from madtracker.control import formats
-from ui.board_helpers import faintest, live_field, record_looks, record_opacities, render, strings
+from ui.board_helpers import (
+    assert_dips,
+    chips_leaving_over_the_row_above,
+    faintest,
+    live_field,
+    record_looks,
+    record_opacities,
+    record_paint,
+    render,
+    strings,
+    strongest,
+)
 
 NAMES = dict(sample.GROUP_A + sample.GROUP_B)
 # Color word, then the two riders' bibs, as the demo pairs them.
@@ -2468,10 +2479,11 @@ def test_an_undo_slides_the_rows_back_and_crossfades_the_totals(qtbot, drawn, mo
     at = frame(w, clock, drawn, start + scorebug.REORDER_MS / 2)
     mid = at["Kowalczyk"][0].center().y()
     assert page.scoring_now() and not chips
-    # Each changed total fades from the figure on screen to the one that
-    # stands; Yellow's 6 does not change and never dims.
+    # Each changed total goes from the figure on screen to the one that
+    # stands, the old gone before the new comes; Yellow's 6 does not
+    # change and never dims.
     seen = fades(looks)
-    assert all(0 < seen[s] < 1 for s in ("33", "28", "14", "11"))
+    assert "33" not in seen and 0 < seen["28"] < 1
     assert seen["6"] == 1.0
     at = frame(w, clock, drawn, start + scorebug.REORDER_MS + 10)
     assert was < mid < at["Kowalczyk"][0].center().y()
@@ -2498,10 +2510,15 @@ def test_an_undo_mid_sequence_stops_the_play_and_moves_from_where_it_was_going(
     w.set_layout("madison", quiet(standings(5)))
     chips.clear()
     looks.clear()
+    # Red's 33, the total it was playing to, goes out first, then 28 comes in.
+    frame(w, clock, drawn, 500 + scorebug.REORDER_MS / 10)
+    seen = fades(looks)
+    assert 0 < seen["33"] < 1 and "28" not in seen
+    looks.clear()
     frame(w, clock, drawn, 500 + scorebug.REORDER_MS / 2)
     assert page.scoring_now() and not chips
     seen = fades(looks)
-    assert 0 < seen["33"] < 1 and 0 < seen["28"] < 1
+    assert "33" not in seen and 0 < seen["28"] < 1
     at = frame(w, clock, drawn, 500 + scorebug.REORDER_MS + 10)
     assert {"28", "17", "11", "6", "−14"} <= set(at) and "33" not in at
     assert not page.scoring_now()
@@ -2523,10 +2540,14 @@ def test_a_second_undo_mid_move_moves_on_from_where_the_first_was_going(qtbot, d
     earlier.rows[0].total = 20
     w.set_layout("madison", earlier)
     looks.clear()
-    frame(w, clock, drawn, start + scorebug.REORDER_MS)
+    frame(w, clock, drawn, start + scorebug.REORDER_MS * 0.6)
     # From the first move's end, 28, and never from the 33 it left.
     seen = fades(looks)
-    assert 0 < seen["28"] < 1 and 0 < seen["20"] < 1 and "33" not in seen
+    assert 0 < seen["28"] < 1 and "33" not in seen
+    looks.clear()
+    frame(w, clock, drawn, start + scorebug.REORDER_MS)
+    seen = fades(looks)
+    assert 0 < seen["20"] < 1 and "28" not in seen and "33" not in seen
     assert page.scoring_now()
     frame(w, clock, drawn, start + 2 * scorebug.REORDER_MS)
     assert not page.scoring_now()
@@ -2679,7 +2700,7 @@ def test_a_status_change_mid_move_leaves_it_moving(qtbot, drawn, monkeypatch):
     looks.clear()
     frame(w, clock, drawn, scorebug.REORDER_MS / 2)
     seen = fades(looks)
-    assert page.scoring_now() and 0 < seen["28"] < 1 and 0 < seen["20"] < 1
+    assert page.scoring_now() and "28" not in seen and 0 < seen["20"] < 1
     frame(w, clock, drawn, 2 * scorebug.REORDER_MS)
     assert not page.scoring_now()
     assert at_rest_as(qtbot, w, final)
@@ -3473,3 +3494,75 @@ def test_a_shrunk_surname_is_never_cut_while_a_size_above_the_floor_fits(qapp, d
             assert "Ostrowski" in [s for s, *_ in drawn], rect.width()
     finally:
         p.end()
+
+
+# How a score change reads frame by frame -------------------------------------
+
+
+def test_a_leaving_chip_never_covers_the_row_above_on_eight_teams(qtbot, monkeypatch):
+    """On eight teams' rows, a chip lifting away from its total is under
+    FAINT before it reaches the total or the chip on the row above."""
+    marks = record_paint(monkeypatch)
+    prev = standings(8)
+    # Green's chip leaves under Black's, still standing; Black's leaves
+    # under Yellow's total, and White's under Purple's.
+    changes = {"Green": 3, "Black": 2, "White": 4}
+    data = scored(prev, changes)
+    w, clock = playing(qtbot, prev)
+    w.set_layout("madison", data)
+    w.grab()
+    lay = w.pages["madison"]._layout[1]
+    gap = scorebug.STEP_GAP_MS
+    starts = {f"+{v}": i * gap for i, v in enumerate(changes.values())}
+    end = 2 * gap + scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+    seen, met = chips_leaving_over_the_row_above(
+        w, clock, marks, starts, lay.total_f.pixelSize(), lay.rh, end
+    )
+    assert seen and not met
+
+
+def test_a_full_reversal_paints_rows_that_stay_then_falling_then_rising(qtbot, drawn):
+    """Five teams turned upside down: each frame of the slide paints the
+    team that stays, then the falling teams, the largest fall first, then
+    the rising ones, the largest rise last, each row whole."""
+    prev = standings(5)
+    # Red 28, Blue 17, Orange 11, Yellow 6, Black −14 become Black 36,
+    # Yellow 34, Orange 32, Blue 30, Red 28.
+    data = scored(prev, {"Blue": 13, "Orange": 21, "Yellow": 28, "Black": 50})
+    w, clock = playing(qtbot, prev)
+    w.set_layout("madison", data)
+    firsts = {r.entry.team: surname(r.entry.names[0]) for r in prev.rows}
+    reorder = 3 * scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+    at = reorder
+    while at <= reorder + scorebug.REORDER_MS:
+        frame(w, clock, drawn, at)
+        painted = list(dict.fromkeys(s for s, *_ in drawn if s in firsts.values()))
+        assert painted == [firsts[c] for c in ("Orange", "Red", "Blue", "Yellow", "Black")], at
+        at += 16
+
+
+def test_laps_and_an_undos_totals_dip_rather_than_overlap(qtbot, drawn, monkeypatch):
+    """Red's "+1L" goes to "+2L" as its chip slams, and an Undo's totals go
+    back, each the old figure out before the new one in."""
+    marks = record_opacities(monkeypatch)
+    prev = standings(5)
+    data = scored(prev, {"Red": 20}, kind="lap_gained", laps={"Red": 1})
+    w, clock = playing(qtbot, prev)
+    w.set_layout("madison", data)
+    frames = []
+    for at in range(0, scorebug.SIDE_FADE_MS + 16, 16):
+        clock.advance(at - clock.now())
+        marks.clear()
+        w.grab()
+        frames.append(strongest(marks, lambda s, r: s in ("+1L", "+2L")))
+    assert_dips(frames, "+1L", "+2L")
+    w, clock, prev = after_a_sprint(qtbot, drawn)
+    start = clock.now()
+    w.set_layout("madison", copy.deepcopy(prev))
+    frames = []
+    for at in range(int(start), int(start + scorebug.REORDER_MS + 32), 16):
+        clock.advance(at - clock.now())
+        marks.clear()
+        w.grab()
+        frames.append(strongest(marks, lambda s, r: s in ("33", "28")))
+    assert_dips(frames, "33", "28")

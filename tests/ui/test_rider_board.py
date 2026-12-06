@@ -10,7 +10,18 @@ from PySide6.QtGui import QColor, QFontMetricsF, QImage
 
 from madtracker.board import payloads as P
 from madtracker.board import scorebug
-from ui.board_helpers import faintest, live_field, record_looks, record_opacities, render, strings
+from ui.board_helpers import (
+    assert_dips,
+    chips_leaving_over_the_row_above,
+    faintest,
+    live_field,
+    record_looks,
+    record_opacities,
+    record_paint,
+    render,
+    strings,
+    strongest,
+)
 
 # Invented riders: thirty distinct names of usual lengths, one surname long.
 FIRSTS = ["Arlo", "Bexa", "Corin", "Dalia", "Emrys", "Fenna"]
@@ -62,14 +73,15 @@ def table(
 
 
 def record_bands(monkeypatch) -> list[dict]:
-    """Every row ``team_rows.paint_band`` paints, with what it was given."""
+    """Every row ``team_rows.paint_band`` paints, with what it was given and the painter's opacity."""
     from madtracker.board import team_rows
 
     bands: list[dict] = []
     band = team_rows.paint_band
 
     def record(p, row, color, u, sweep=0.0, zone_right=None, slant=0.0, **kwargs):
-        bands.append({"row": QRectF(row), "color": color, "slant": slant, **kwargs})
+        look = {"row": QRectF(row), "color": color, "slant": slant, "opacity": p.opacity()}
+        bands.append({**look, **kwargs})
         return band(p, row, color, u, sweep, zone_right, slant, **kwargs)
 
     monkeypatch.setattr(team_rows, "paint_band", record)
@@ -869,32 +881,41 @@ def test_a_six_place_sprint_on_a_full_page_overlaps_its_chips_then_rests_as_a_fr
     assert w.grab().toImage() == fresh.grab().toImage()
 
 
-def test_the_leaders_bar_moves_to_the_new_leader_once_the_totals_land(qtbot, drawn, monkeypatch):
-    """The accent bar stays with the leader the stands see until the last
-    total lands, then rides up with the new leader as the rows reorder.
-    It is the table's one bar throughout: every other row has none."""
-    from madtracker.board import scorebug
+def accent_bars(w, clock, drawn, bands, at: float, n: int = 9) -> dict[int, float]:
+    """The rows whose band has the accent bar ``at`` ms on the clock, each with the bar's opacity."""
     from madtracker.board import theme as t
+
+    bands.clear()
+    shown = frame(w, clock, drawn, at)
+    bars = {}
+    for b in bands:
+        if b["color"] == t.ACCENT.name():
+            mid = b["row"].center().y()
+            i = min(range(n), key=lambda i: abs(shown[name(i)][0].center().y() - mid))
+            bars[i] = b["opacity"]
+    return bars
+
+
+def test_the_leaders_bar_fades_to_the_new_leader_as_the_rows_slide(qtbot, drawn, monkeypatch):
+    """The accent bar stays with the leader the stands see until the last
+    total lands, then fades out on that row as it fades in on the new
+    leader's while the rows slide. It never jumps from one row to another,
+    and it is never at full strength on two rows at once."""
+    from madtracker.board import scorebug
 
     bands = record_bands(monkeypatch)
     prev = table(9)
     data = scored(prev, {2: 5}, status="After Sprint 3 of 8")
     w, clock = playing(qtbot, prev)
     w.set_layout("sprint_points", data)
-
-    def leader(at: float) -> int:
-        bands.clear()
-        shown = frame(w, clock, drawn, at)
-        accent = [b["row"] for b in bands if b["color"] == t.ACCENT.name()]
-        assert len(accent) == 1 and len(bands) == 9
-        assert sorted(b["color"] or "" for b in bands) == [""] * 8 + [t.ACCENT.name()]
-        return next(i for i in range(9) if accent[0].contains(shown[name(i)][0].center()))
-
-    assert leader(100) == 0
-    assert leader(scorebug.SWAP_AT_MS + 10) == 0
+    frames = {at: accent_bars(w, clock, drawn, bands, at) for at in range(0, int(SETTLED), 16)}
+    for at, bars in frames.items():
+        assert sum(op == 1.0 for op in bars.values()) <= 1, (at, bars)
     reorder = scorebug.SWAP_AT_MS + scorebug.SWAP_MS
-    assert leader(reorder + scorebug.REORDER_MS / 2) == 2
-    assert leader(reorder + scorebug.REORDER_MS + 50) == 2
+    assert all(frames[at] == {0: 1.0} for at in frames if at <= reorder)
+    mid = frames[16 * round((reorder + scorebug.REORDER_MS / 2) / 16)]
+    assert set(mid) == {0, 2} and all(0 < op < 1 for op in mid.values())
+    assert accent_bars(w, clock, drawn, bands, reorder + scorebug.REORDER_MS + 50) == {2: 1.0}
 
 
 def test_a_tempo_race_chip_reads_plus_one(qtbot, drawn, monkeypatch):
@@ -1011,7 +1032,8 @@ def test_sprint_pts_crossfade_as_each_chip_slams(qtbot, monkeypatch):
     w.set_layout("sprint_points", data)
     at = painted_at(w, clock, marks, 100)
     first = under(at, "SPRINT PTS", row_y(at, 0))
-    assert set(first) == {"5", "10"} and all(0 < op < 1 for op in first.values())
+    # The old figure fades out before the new one comes.
+    assert set(first) == {"5"} and 0 < first["5"] < 1
     assert under(at, "SPRINT PTS", row_y(at, 3)) == {"2": 1.0}
     assert [c[0] for c in chips] == ["+5"]
     chips.clear()
@@ -1020,7 +1042,7 @@ def test_sprint_pts_crossfade_as_each_chip_slams(qtbot, monkeypatch):
     assert "+5" in [c[0] for c in chips] and "65" not in strings(at)
     at = painted_at(w, clock, marks, 3 * gap + 100)
     last = under(at, "SPRINT PTS", row_y(at, 3))
-    assert set(last) == {"2", "3"} and all(0 < op < 1 for op in last.values())
+    assert set(last) == {"2"} and 0 < last["2"] < 1
     # Rider 1's lap stands through the play at full strength.
     for ms in (100, gap + 100, gap + fade, 3 * gap + 100):
         at = painted_at(w, clock, marks, ms)
@@ -1331,8 +1353,9 @@ def test_a_points_race_undo_slides_the_rows_back_and_crossfades_the_figures(
     mid = frame(w, clock, drawn, start + scorebug.REORDER_MS / 2)[name(2)][0].center().y()
     assert page.scoring_now() and not chips
     seen = {s: op for s, op, _dx in looks}
-    # Rider 2's 61 fades to 56, and rider 4's 55 to 52.
-    assert all(0 < seen[s] < 1 for s in ("61", "56", "55", "52"))
+    # Rider 2's 61 has gone and 56 is coming in, as rider 4's 55 and 52 are.
+    assert "61" not in seen and "55" not in seen
+    assert all(0 < seen[s] < 1 for s in ("56", "52"))
     at = frame(w, clock, drawn, start + scorebug.REORDER_MS + 10)
     assert was < mid < at[name(2)][0].center().y()
     assert order(at, list(range(9))) == list(range(9))
@@ -1384,7 +1407,7 @@ def test_no_place_is_in_the_accent_until_the_first_score_has_made_a_leader(
 ):
     """The table comes in from the start list at 0, where the first row's
     "1" leads nothing: no place is in the accent and no row has a bar.
-    The accent and the leader's bar arrive as the last total lands."""
+    The accent and the leader's bar arrive as the last total rises in."""
     from madtracker.board import scorebug
     from madtracker.board import theme as t
 
@@ -1682,7 +1705,10 @@ def test_the_first_sprints_places_turn_as_its_last_total_lands(qtbot, drawn, mon
     frame(w, clock, drawn, rising)
     first = next(c for s, _r, _px, c in drawn if s == "1")
     assert first not in (t.TEXT.name(), t.ACCENT.name())
-    assert [op for s, op, _dx in looks if s == "2"] == [pytest.approx(0.5, abs=0.45)]
+    # The second row's "2" has gone before its "1" comes in.
+    assert not [op for s, op, _dx in looks if s == "2"]
+    ones = sorted(op for s, op, _dx in looks if s == "1")
+    assert len(ones) == 2 and 0 < ones[0] < 1 == ones[1]
     clock.advance(scorebug.SWAP_MS)
     assert not w.pages["sprint_points"].scoring_now()
     fresh = render(qtbot, "sprint_points", copy.deepcopy(data))
@@ -2530,3 +2556,177 @@ def test_the_stripe_keeps_the_figures_readable():
     assert t.contrast(t.GAIN, t.ROW_STRIPE) >= 4.5
     assert t.contrast(t.LOSS, t.ROW_STRIPE) >= 4.5
     assert t.contrast(t.ROW_STRIPE, t.ROW) > 1.4
+
+
+# How a score change reads frame by frame -------------------------------------
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (1024, 768)], ids=["1080", "768"])
+def test_a_leaving_chip_never_covers_the_row_above(qtbot, monkeypatch, size):
+    """On the tightest rows the table uses, a chip lifting away from its
+    total is under FAINT before it reaches the total or the chip on the
+    row above, stepped in 16 ms frames."""
+    from madtracker.board import pages
+
+    marks = record_paint(monkeypatch)
+    prev = table(16)
+    # Rider 9's chip leaves under rider 8's, still standing; rider 8's
+    # leaves under rider 7's total, and rider 13's under rider 12's.
+    changes = {9: 3, 8: 2, 13: 5}
+    data = scored(prev, changes, status="After Sprint 3 of 8")
+    w, clock = playing(qtbot, prev, size=size)
+    w.set_layout("sprint_points", data)
+    w.grab()
+    lay = w.pages["sprint_points"]._rider_layout[1]
+    gap = scorebug.STEP_GAP_MS
+    starts = {f"+{v}": i * gap for i, v in enumerate(changes.values())}
+    end = 2 * gap + scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+    seen, met = chips_leaving_over_the_row_above(
+        w, clock, marks, starts, lay.total_f.pixelSize(), lay.rh, end
+    )
+    assert seen >= 3 * (pages.CHIP_OUT_MS // 16) // 2
+    assert not met
+
+
+def test_the_first_leaders_bar_fades_in_as_the_places_turn(qtbot, drawn, monkeypatch):
+    """The first score's leader takes the bar over the time its place
+    turns, as the last total rises in: no frame cuts it on whole."""
+    from madtracker.board import scorebug
+
+    bands = record_bands(monkeypatch)
+    w, clock, data = turning(qtbot)
+    w.set_layout("sprint_points", data)
+    # The second rider's step is the last; the places turn as its total rises in.
+    swap = intro_end() + scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS
+    assert accent_bars(w, clock, drawn, bands, swap - 10) == {}
+    mid = accent_bars(w, clock, drawn, bands, swap + scorebug.SWAP_MS / 2)
+    assert set(mid) == {2} and 0 < mid[2] < 1
+    assert accent_bars(w, clock, drawn, bands, intro_end() + SETTLED) == {2: 1.0}
+
+
+def names_in_paint_order(drawn, indexes: list[int]) -> list[int]:
+    """The riders ``indexes`` in the order their names were painted."""
+    first = {}
+    for k, (s, *_rest) in enumerate(drawn):
+        for i in indexes:
+            if s == name(i):
+                first.setdefault(i, k)
+    return sorted(first, key=first.get)
+
+
+def test_rows_that_stay_paint_first_then_rows_falling_then_rows_rising(qtbot, drawn):
+    """Two swaps at once: every frame of the slide paints the rows that
+    stay, then the falling rows, then the rising ones, so a row crossing
+    another covers it whole."""
+    from madtracker.board import scorebug
+
+    prev = table(9)
+    # Rider 1 passes rider 0 and rider 3 passes rider 2.
+    data = scored(prev, {1: 3, 3: 3}, status="After Sprint 3 of 8")
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", data)
+    reorder = scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+    at = reorder
+    while at <= reorder + scorebug.REORDER_MS:
+        frame(w, clock, drawn, at)
+        painted = names_in_paint_order(drawn, list(range(9)))
+        assert painted[:5] == [4, 5, 6, 7, 8] and set(painted[5:7]) == {0, 2}, at
+        assert set(painted[7:]) == {1, 3}, at
+        at += 16
+
+
+def cell_frames(w, clock, marks, ats, keep) -> list[dict[str, float]]:
+    """For each time in ``ats``, the strings ``keep`` passes at their strongest."""
+    out = []
+    for at in ats:
+        clock.advance(at - clock.now())
+        marks.clear()
+        w.grab()
+        out.append(strongest(marks, keep))
+    return out
+
+
+def test_sprint_pts_a_penalty_and_a_place_dip_rather_than_overlap(qtbot, monkeypatch):
+    """A figure changing in place fades out before its new value fades in,
+    so "9" turning to "10" never reads "90": SPRINT PTS and PENALTY as a
+    chip slams, a place as the last total rises in."""
+    marks = record_opacities(monkeypatch)
+    prev = table(12, penalty=-5)
+    for r in prev.rows[8:]:
+        r.rank, r.total = 9, 44
+    # Rider 0's SPRINT PTS 5 become 10, rider 2's penalty −5 becomes −10,
+    # and rider 8 breaks the tie for 9th, so the slot under it reads 10th.
+    sprint = scored(prev, {0: 5, 8: 1}, status="After Sprint 3 of 8")
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", sprint)
+    w.grab()
+    at = painted_at(w, clock, marks, 0)
+    y0, y9 = row_y(at, 0), row_y(at, 9)
+    sprints = next(r.right() for s, r, _op in at if s == "SPRINT PTS")
+    fade = range(0, scorebug.SIDE_FADE_MS + 16, 16)
+    frames = cell_frames(
+        w,
+        clock,
+        marks,
+        fade,
+        lambda s, r: abs(r.right() - sprints) < 1 and abs(r.center().y() - y0) < 2,
+    )
+    assert_dips(frames, "5", "10")
+    turn = scorebug.STEP_GAP_MS + scorebug.SWAP_AT_MS
+    places = range(turn - 16, turn + scorebug.SWAP_MS + 32, 16)
+    frames = cell_frames(
+        w, clock, marks, places, lambda s, r: s in ("9", "10") and abs(r.center().y() - y9) < 2
+    )
+    assert_dips(frames, "9", "10")
+    w, clock = playing(qtbot, prev)
+    penalized = scored(prev, {2: -5}, kind="penalty", penalties={2: -5})
+    w.set_layout("sprint_points", penalized)
+    at = painted_at(w, clock, marks, 0)
+    y2 = row_y(at, 2)
+    right = next(r.right() for s, r, _op in at if s == "PENALTY")
+    frames = cell_frames(
+        w,
+        clock,
+        marks,
+        fade,
+        lambda s, r: abs(r.right() - right) < 1 and abs(r.center().y() - y2) < 2,
+    )
+    assert_dips(frames, "−5", "−10")
+
+
+def test_an_undo_dips_each_total_it_changes(qtbot, drawn, monkeypatch):
+    """A quiet move's totals go from the old to the new as a dip, over the move."""
+    marks = record_opacities(monkeypatch)
+    prev = table(9)
+    data = scored(prev, {2: 5}, status="After Sprint 3 of 8")
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", data)
+    painted_at(w, clock, marks, SETTLED)
+    start = clock.now()
+    w.set_layout("sprint_points", copy.deepcopy(prev))
+    ats = range(int(start), int(start + scorebug.REORDER_MS + 32), 16)
+    assert_dips(cell_frames(w, clock, marks, ats, lambda s, r: s in ("61", "56")), "61", "56")
+
+
+def test_a_row_between_slots_keeps_the_gap_under_its_band_clear(qtbot, drawn, monkeypatch):
+    """Mid-slide, the gap under a rising row's band shows the board, not
+    the row it passes over, so no sliver of that row reads between them."""
+    from madtracker.board import theme as t
+
+    bands = record_bands(monkeypatch)
+    prev = table(9)
+    data = scored(prev, {3: 3}, status="After Sprint 3 of 8")
+    w, clock = playing(qtbot, prev)
+    w.set_layout("sprint_points", data)
+    reorder = scorebug.SWAP_AT_MS + scorebug.SWAP_MS
+    bands.clear()
+    # Far enough on that the falling row lies under the gap below the rising one.
+    at = frame(w, clock, drawn, reorder + scorebug.REORDER_MS / 3)
+    img = w.pages["sprint_points"].grab().toImage()
+    lay = w.pages["sprint_points"]._rider_layout[1]
+    mid = at[name(3)][0].center().y()
+    band = min((b["row"] for b in bands), key=lambda r: abs(r.center().y() - mid))
+    gap = lay.rh - lay.band_h
+    assert gap >= 4
+    under = img.pixelColor(round(band.center().x()), round(band.bottom() + gap / 4))
+    assert under == t.BG

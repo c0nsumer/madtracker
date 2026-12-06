@@ -2241,8 +2241,17 @@ SHEEN_ALPHA = 150
 # How far, in rows, the old total is knocked down, the chip lifts away,
 # and the new total rises from.
 OLD_DROP = 0.35
-CHIP_LIFT = 0.9
+CHIP_LIFT = 1 / 3
 NEW_RISE = 0.8
+# The opacity under which a chip or a figure no longer reads: a chip on
+# its way out is under it before it reaches the row above, and a figure
+# changing in place never shows its old and new values both above it.
+FAINT = 0.15
+# How long the chip takes to leave from SWAP_AT_MS. Its fade eases out,
+# so it is under FAINT about halfway, before the new total rising under
+# it reads, while its lift runs evenly, so it is still short of the row
+# above's total and chip when it gets there.
+CHIP_OUT_MS = 140
 
 
 def score_chip(
@@ -2260,10 +2269,10 @@ def score_chip(
 
     It drops from CHIP_START times its size with an overshoot, a ring in
     its color grows out of it and a sheen crosses it as it lands, and from
-    ``SWAP_AT_MS`` it lifts away and fades. Only the painter's transform
-    and opacity move; the chip's size is set once.
+    ``SWAP_AT_MS`` it lifts away and fades over CHIP_OUT_MS. Only the
+    painter's transform and opacity move; the chip's size is set once.
     """
-    gone = ease_in(phase(ms, scorebug.SWAP_AT_MS, scorebug.SWAP_MS))
+    gone = phase(ms, scorebug.SWAP_AT_MS, CHIP_OUT_MS)
     if gone >= 1:
         return
     scale = CHIP_START - (CHIP_START - 1) * ease_back(phase(ms, 0, scorebug.SLAM_MS))
@@ -2271,7 +2280,7 @@ def score_chip(
     w, h = rect.width(), rect.height()
     radius = CHIP_RADIUS * u
     p.save()
-    p.setOpacity(phase(ms, 0, CHIP_IN_MS) * (1 - gone))
+    p.setOpacity(phase(ms, 0, CHIP_IN_MS) * (1 - ease_out(gone)))
     p.translate(c.x(), c.y() - gone * CHIP_LIFT * rh)
     p.scale(scale, scale)
     # Qt's shear moves x by its factor times y, and y runs down the
@@ -2369,17 +2378,47 @@ def between_layouts(a, b, k: float):
     return type(b)(*out)
 
 
+def dip(k: float) -> tuple[float, float]:
+    """The old and the new figure's opacities ``k`` of the way through a change in place.
+
+    Laid over each other, a "9" turning to "10" reads "90", so the old
+    figure is gone before the new one comes: it fades out over the first
+    half on an ease-in and the new one fades in over the second on an
+    ease-out. The cell is faint only briefly around the middle, and the
+    two are never above FAINT at once.
+    """
+    return 1 - ease_in(phase(k, 0, 0.5)), ease_out(phase(k, 0.5, 0.5))
+
+
+def shares(old, new, k: float) -> tuple[tuple[object, float], ...]:
+    """Each value a cell shows ``k`` of the way from ``old`` to ``new``, with its opacity.
+
+    A value that does not change stands at full strength. A figure
+    coming from blank, or going to it, has nothing to misread against,
+    so it fades in or out over the whole time; a change from one figure
+    to another dips (``dip``).
+    """
+    if old == new:
+        return ((new, 1.0),)
+    if old in (0, None, ""):
+        return ((new, k),)
+    if new in (0, None, ""):
+        return ((old, 1 - k),)
+    gone, come = dip(k)
+    return ((old, gone), (new, come))
+
+
 def fade_figures(p: QPainter, k: float, pairs, figures) -> None:
     """A row's figures ``k`` of the way from each pair's old value to its new one.
 
     ``pairs`` are (old, new) in ``figures``' argument order, and
     ``figures`` draws a row's figures, leaving out a 0 or None. Each
-    figure is drawn alone; one that does not change is drawn once, at
-    full strength, so it never dims through the fade.
+    figure is drawn alone, as ``shares`` says; one that does not change
+    is drawn once, at full strength, so it never dims through the change.
     """
     blank = [None if isinstance(new, str) else 0 for _old, new in pairs]
     for i, (old, new) in enumerate(pairs):
-        for value, share in ((old, 1 - k), (new, k)) if old != new else ((new, 1.0),):
+        for value, share in shares(old, new, k):
             if share <= 0:
                 continue
             p.save()
@@ -2477,6 +2516,23 @@ def place_progress(play: Play, frame: Frame) -> float:
     if ms is None:
         return 1.0 if frame.totals.get(last.key) == last.new else 0.0
     return ease_out(phase(ms, scorebug.SWAP_AT_MS, scorebug.SWAP_MS))
+
+
+def paint_order(play: Play) -> list[Key]:
+    """``play``'s rows in the order they are painted, each whole over the ones before.
+
+    Rows that stay first, then the rows falling, the largest fall first,
+    then the rows rising, the largest rise last. Two rows crossing never
+    show one's names through the other's, and the row the eye follows up
+    the table passes over every row it crosses.
+    """
+
+    def rank(key: Key) -> tuple[int, int]:
+        was = play.slot_before(key)
+        move = (play.slot_after(key) if key in play.after else was) - was
+        return (0 if move == 0 else 1 if move > 0 else 2), -move
+
+    return sorted(play.before, key=rank)
 
 
 def row_stripe(play: Play, key: Key, at: float) -> float:
@@ -3387,7 +3443,7 @@ class StandingsPage(Page):
         lay: RiderTable,
         y: float,
         row: StandingRow,
-        leader: bool,
+        leader: float,
         sprints: int,
         laps: int,
         penalty: int,
@@ -3399,7 +3455,9 @@ class StandingsPage(Page):
         ``sprints``, ``laps``, ``penalty`` and ``total`` are the figures in
         view, each left out when it is 0 or None; ``total`` is None while a
         score change plays on the cell, which then draws it
-        (``total_change``). ``leader`` gives the bar the accent. ``stripe`` is the band's tone, 0 for ROW and 1
+        (``total_change``). ``leader`` is the strength of the bar in the
+        accent, 1 for the leader and 0 for the rest, and between while the
+        lead changes hands. ``stripe`` is the band's tone, 0 for ROW and 1
         for ROW_STRIPE (``row_stripe``).
         """
         u = self.u
@@ -3408,12 +3466,22 @@ class StandingsPage(Page):
         band = QRectF(cols.name_x, band_y, area.right() - cols.name_x, lay.band_h)
         # Only the leader's row has a bar; every name stands clear of it
         # all the same, so the names hold still as the lead changes hands.
-        bar = t.ACCENT.name() if leader else None
-        dpr = self.devicePixelRatioF()
-        tone = ink_between(t.ROW, t.ROW_STRIPE, stripe)
-        team_rows.paint_band(
-            p, band, bar, u, slant=t.SLANT, texture=self.texture, dpr=dpr, base=tone
-        )
+        look = {
+            "slant": t.SLANT,
+            "texture": self.texture,
+            "dpr": self.devicePixelRatioF(),
+            "base": ink_between(t.ROW, t.ROW_STRIPE, stripe),
+        }
+        if 0 < leader < 1:
+            # The bar fades in over the band, and the band at its own tone
+            # drawn again under the fading bar leaves the band as it was.
+            team_rows.paint_band(p, band, None, u, **look)
+            p.save()
+            p.setOpacity(p.opacity() * leader)
+            team_rows.paint_band(p, band, t.ACCENT.name(), u, **look)
+            p.restore()
+        else:
+            team_rows.paint_band(p, band, t.ACCENT.name() if leader else None, u, **look)
         name_rect = lay.name_rect.translated(0, y - lay.rows_top)
         self.entry_line(
             p, name_rect, row.entry, lay.name_size, two_line_names=True, scale=lay.scale
@@ -3473,26 +3541,33 @@ class StandingsPage(Page):
         Each row's SPRINT PTS, laps and penalty crossfade to their new values
         as its chip slams (``Frame.sides``), so only the total moves loudly.
         The accent bar stays with the leader the stands saw until the last
-        total has risen in, then goes with the new leader as the rows slide.
+        total has risen in, then fades from that row to the new leader's
+        as the places turn, so it never jumps from one row to another.
         """
         rows = {row_key(r): r for r in scene.end.rows}
         steps = {s.key: s for s in play.steps}
-        landed = not frame.chips and all(frame.totals[s.key] == s.new for s in play.steps)
+        turned = frame.fade if play.quiet else place_progress(play, frame)
         clip = len(play.before) > self.per_page()
         if clip:
             # A row moving onto the page or off it slides in over the top or
             # under the last row, as its place says, and stays inside the rows.
             p.save()
             p.setClipRect(QRectF(0, lay.rows_top, self.width(), bottom - lay.rows_top))
-        for k in play.before:
+        for k in paint_order(play):
             row = rows.get(k)
             if row is None:
                 continue
             y = lay.rows_top + frame.rows[k] * lay.rh
             shown = frame.totals.get(k, row.total)
             total = None if k in frame.chips else (row.status or total_text(shown))
-            leader = row.rank == 1 if landed else k in scene.leaders
+            was = float(k in scene.leaders)
+            leader = was + (float(row.rank == 1) - was) * turned
             stripe = row_stripe(play, k, frame.rows[k])
+            if not float(frame.rows[k]).is_integer():
+                # A row between slots clears its whole pitch first, so a row
+                # it passes over never shows in the gap under its band.
+                left = lay.cols.name_x
+                p.fillRect(QRectF(left, y, area.right() - left, lay.rh), t.BG)
             step = steps.get(k)
             if step is None:
                 laps, penalty = row.laps, row.penalty
@@ -3560,7 +3635,9 @@ class StandingsPage(Page):
                     ink = ink_between(old_ink, new_ink, moved)
                     self.place(p, rect, new, f, ink, worded)
                 continue
-            for rank, ink, k in ((old, old_ink, 1 - moved), (new, new_ink, moved)):
+            inks = {old: old_ink, new: new_ink}
+            for rank, k in shares(old, new, moved):
+                ink = inks[rank]
                 if k > 0 and rank is not None:
                     p.save()
                     p.setOpacity(k)
@@ -3819,12 +3896,17 @@ class StandingsPage(Page):
             # under the last row, as its place says, and stays inside the rows.
             p.save()
             p.setClipRect(QRectF(0, lay.rows_top, self.width(), bottom - lay.rows_top))
-        for k in play.before:
+        for k in paint_order(play):
             row = rows.get(k)
             if row is None:
                 continue
             y = lay.rows_top + frame.rows[k] * pitch
             i = max(0, play.slot_before(k))
+            if not float(frame.rows[k]).is_integer():
+                # As on the rider table: a row between slots clears its
+                # pitch, so a row it passes over never shows in the gaps.
+                fill = QRectF(lay.row_x, y - lay.gap / 2, area.right() - lay.row_x, pitch)
+                p.fillRect(fill, t.BG)
             look = rotation.look(since, i, per_page) if self.rotates() else rotation.NAMES
             shown = frame.totals.get(k, row.total)
             total = None if k in frame.chips else (row.status or total_text(shown))

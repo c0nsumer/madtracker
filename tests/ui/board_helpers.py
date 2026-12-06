@@ -107,3 +107,109 @@ def live_field(tmp_path, n: int, teams: bool, sprints: int = 4):
                 store.add_team_member(team.team_id, rid)
     s = LiveRace(store, race.race_id)
     return store, s, list(s.roster.ids)
+
+
+def record_paint(monkeypatch) -> list[tuple]:
+    """Every string the board paints, in board coordinates, with what reads it.
+
+    Each is (string, rect through the painter's transform, opacity, font,
+    clip or None, chip): ``chip`` is True for a score chip's label, whose
+    rect is the chip's own as drawn, lift and all.
+    """
+    from PySide6.QtCore import QRectF
+
+    from madtracker.board import pages, theme
+
+    marks: list = []
+    text, chip = theme.text, pages.score_chip
+    in_chip = [False]
+
+    def record(p, rect, s, f, *args, **kwargs):
+        clip = p.transform().mapRect(p.clipBoundingRect()) if p.hasClipping() else None
+        mapped = p.transform().mapRect(QRectF(rect))
+        marks.append((s, mapped, p.opacity(), f, clip, in_chip[0]))
+        return text(p, rect, s, f, *args, **kwargs)
+
+    def record_chip(*args, **kwargs):
+        in_chip[0] = True
+        try:
+            return chip(*args, **kwargs)
+        finally:
+            in_chip[0] = False
+
+    monkeypatch.setattr(theme, "text", record)
+    monkeypatch.setattr(pages, "score_chip", record_chip)
+    return marks
+
+
+def ink(s: str, rect, f, clip=None):
+    """Where a right-aligned, vertically centered ``s`` in ``rect`` puts its ink, inside ``clip``."""
+    from PySide6.QtGui import QFontMetricsF
+
+    fm = QFontMetricsF(f)
+    base = rect.top() + (rect.height() - fm.height()) / 2 + fm.ascent()
+    out = fm.tightBoundingRect(s).translated(rect.right() - fm.horizontalAdvance(s), base)
+    return out.intersected(clip) if clip is not None else out
+
+
+def strongest(marks, keep) -> dict[str, float]:
+    """Each string ``keep`` passes, with the strongest opacity it was drawn at."""
+    seen: dict[str, float] = {}
+    for s, rect, op in marks:
+        if keep(s, rect):
+            seen[s] = max(op, seen.get(s, op))
+    return seen
+
+
+def assert_dips(frames: list[dict[str, float]], old: str, new: str) -> None:
+    """A cell's figure, frame by frame, turns from ``old`` to ``new`` as a dip.
+
+    Each stands alone at full strength at its own end, it fades through
+    the frames between, and the two are never both above ``pages.FAINT``.
+    """
+    from madtracker.board.pages import FAINT
+
+    assert frames[0] == {old: 1.0} and frames[-1] == {new: 1.0}, (frames[0], frames[-1])
+    for seen in frames:
+        assert min(seen.get(old, 0.0), seen.get(new, 0.0)) <= FAINT, seen
+    assert any(0 < seen.get(old, 0.0) < 1 for seen in frames)
+    assert any(0 < seen.get(new, 0.0) < 1 for seen in frames)
+
+
+def chips_leaving_over_the_row_above(
+    w, clock, marks, starts, total_px, rh, end
+) -> tuple[int, list]:
+    """Step a play in 16 ms frames to ``end``; each chip on its way out over a row above it.
+
+    ``starts`` is each chip's text and its step's start, ``total_px`` the
+    totals' type size, and ``rh`` the row's height. A chip counts from
+    ``SWAP_AT_MS`` into its step while it is above ``pages.FAINT``; what
+    it meets is the ink of a total, or a chip, above FAINT whose middle
+    stands more than half a row above the chip's. Returns how many
+    leaving chips were seen and each meeting as (ms, chip, what it met).
+    """
+    from madtracker.board import scorebug
+    from madtracker.board.pages import FAINT
+
+    seen, met = 0, []
+    at = 0.0
+    while at <= end:
+        clock.advance(at - clock.now())
+        marks.clear()
+        w.grab()
+        chips = [(s, r, op) for s, r, op, _f, _c, chip in marks if chip and op > FAINT]
+        others = [(s, r) for s, r, _op in chips]
+        others += [
+            (s, ink(s, r, f, c))
+            for s, r, op, f, c, chip in marks
+            if not chip and op > FAINT and f.pixelSize() == total_px
+        ]
+        for s, r, _op in chips:
+            if at - starts[s] < scorebug.SWAP_AT_MS:
+                continue
+            seen += 1
+            for s2, r2 in others:
+                if r2.center().y() < r.center().y() - rh / 2 and r.intersects(r2):
+                    met.append((at, s, s2))
+        at += 16
+    return seen, met
