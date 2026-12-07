@@ -3,6 +3,9 @@
 # exercised on each. Packaging is release.yml's job.
 name: ci
 on: [push, pull_request]
+# The suite only reads the repository, so the token can do nothing else.
+permissions:
+  contents: read
 jobs:
   test:
     strategy:
