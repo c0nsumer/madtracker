@@ -2781,10 +2781,9 @@ def test_a_field_of_8_to_30_keeps_every_name_whole_and_scrolls_only_past_its_roo
 ):
     """An elimination with half out and a chase with four placed, at the laptop
     stacked and at 1920 side by side: no name is cut on a live or a done
-    card, the result keeps its rows, and the grid scrolls only when its rows
-    are taller than the room it has."""
+    card, and the grid scrolls only when its rows are taller than the room
+    it has."""
     from madtracker.control import rulesets
-    from madtracker.ui.surface import RIDER_RESULT_ROWS
 
     c = make_app(data_dir=tmp_path / "data")
     s = c.store
@@ -2828,8 +2827,6 @@ def test_a_field_of_8_to_30_keeps_every_name_whole_and_scrolls_only_past_its_roo
             assert w.shown_name() == w.card.entry.names[0], (where, w.card.entry.names[0])
         table = surface.table
         assert table.isVisible(), where
-        if not wide:
-            assert table.height() >= surface._table_need(RIDER_RESULT_ROWS), where
         scrolls = grid.verticalScrollBar().isVisible()
         assert scrolls == (grid.needed_height() > grid.viewport().height()), where
 

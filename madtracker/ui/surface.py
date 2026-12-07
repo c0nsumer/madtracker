@@ -96,14 +96,6 @@ PRIMARY_H = 44
 WIDE_W = 1300
 WIDE_PRIMARY_H = 60
 CARDS_SHARE = 0.6
-# Standings rows kept visible under the cards once a race has a result:
-# enough to read the top of the order without scrolling the table.
-RESULT_ROWS = 5
-# The fewest the standings keep when the cards need the room: a card
-# under a scroll cannot be clicked at a glance, so the standings give up
-# rows first, as two columns of finger-sized cards at 1366 need; team
-# cards are one line as rider cards are.
-RIDER_RESULT_ROWS = 3
 
 
 def restyle(widget: QWidget, sheet: str) -> None:
@@ -471,11 +463,17 @@ class Surface(QFrame):
         self.left_box.setFixedWidth(max(CARD_MIN_W + 2, cards_w))
 
     def _fit_cards(self) -> None:
-        """Stacked: hold back room for RESULT_ROWS of standings once the race has any."""
+        """Stacked: the cards take the surface's room, less the standings' header.
+
+        The cards are where the score is entered, so a field too big for
+        the screen keeps its cards in view and the standings scroll. The
+        room is the same on the race's first screen as after any click,
+        whatever the standings hold, so the cards are one size for the
+        whole race and nothing moves under the scorer's hand.
+        """
         screen = self.screen
-        if self.wide or screen is None or not screen.rows or screen.state_label == "Start list":
-            # Side by side the cards have the column; a start list has
-            # nothing to read yet, so the cards keep the room.
+        if self.wide or screen is None or not screen.cards:
+            # Side by side the cards have the column.
             self.cards.set_limit(None)
             return
         lay = self.layout()
@@ -496,26 +494,20 @@ class Surface(QFrame):
         # buttons and the two gaps around it.
         room -= lay.spacing() * shown
         room -= self.buttons.sizeHint().height() + 2 * self.left.spacing()
-        # A field that would scroll takes rows from the standings instead,
-        # down to RIDER_RESULT_ROWS: an entrant with no card to click
-        # cannot be scored, and the standings scroll.
-        for rows in range(RESULT_ROWS, RIDER_RESULT_ROWS - 1, -1):
-            limit = room - self._table_need(rows)
-            if self.cards.needed_height() <= limit:
-                break
-        self.cards.set_limit(limit)
+        self.cards.set_limit(room - self._table_floor())
 
-    def _table_need(self, rows: int) -> int:
-        """The table's height with ``rows`` of standings showing."""
+    def _table_floor(self) -> int:
+        """The least the table keeps: its header, from its own metrics alone.
+
+        Not from the rows it holds: a figure that changed as rows came in
+        would move the cards.
+        """
         t = self.table
         header = t.horizontalHeader()
         need = max(header.height(), header.sizeHint().height()) + 2 * t.frameWidth()
-        # The table sets its own row heights (a team row is taller).
-        shown_rows = min(rows, t.rowCount())
-        need += sum(t.rowHeight(r) for r in range(shown_rows))
-        need += (rows - shown_rows) * t.verticalHeader().defaultSectionSize()
-        if header.length() > t.viewport().width():
-            need += t.horizontalScrollBar().sizeHint().height()
+        # The layout's floor for the table too: with a taller one of its
+        # own, the window would have to grow to hold both.
+        t.setMinimumHeight(need)
         return need
 
     def stripe_color(self) -> str | None:

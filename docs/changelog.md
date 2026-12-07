@@ -33,6 +33,7 @@ What changed in each release build. Newest first, AI generated.
 - The scoreboard's motion is paced by a precise timer, so it is smoother on Windows.
 - Fixed the **Edit** and **Score** switch's two sides standing past the lower edge of its frame.
 - **Place the Rest Together** and **Record Sprint** stay in place for the whole race, grayed when they can't be used, instead of appearing and disappearing and moving the scoring window's layout. **Place the Rest Together** also works with one rider left.
+- On a small screen, the rider cards stay one size for the whole race. Before, a big field's cards shrank at the first click to make room for the standings. The cards now keep their room, and the standings scroll.
 
 ## 1.1.5 (2026-Oct-30)
 

@@ -709,7 +709,7 @@ class CardGrid(QScrollArea):
         self.cards: list[RiderCard] = []
         self._columns = 0
         # The most the surface lets the cards have so the result table
-        # below them stays readable; None while there is no result yet.
+        # below them keeps its floor; None side by side.
         self.limit: int | None = None
         # Beside the table rather than above it: the grid takes the
         # column's whole height and scrolls past it, and nothing caps a
@@ -838,8 +838,8 @@ class CardGrid(QScrollArea):
             return None
         cap = max(200, int(self.window().height() * 0.6))
         if self.limit is not None:
-            # Once there are standings to read the table keeps its rows:
-            # the cards go short and then scroll, but always show one row.
+            # The table keeps its floor: past it the cards go short and
+            # then scroll, but always show one row.
             laps = any(c.laps for c in self.cards)
             cap = min(cap, max(self.limit, short_card_height(laps) + 2))
         return cap

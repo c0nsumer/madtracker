@@ -3345,18 +3345,16 @@ def test_a_16_character_name_shows_whole_beside_a_badge_on_a_1366_window(app):
         assert card.shown_name() == card.card.entry.names[0]
 
 
-def test_a_16_rider_points_race_keeps_three_standings_rows_on_a_1366_by_768_window(qapp, make_app):
+def test_a_16_rider_points_race_keeps_its_cards_as_they_start_on_a_1366_by_768_window(
+    qapp, make_app
+):
     from PySide6.QtWidgets import QApplication
 
-    from madtracker.ui.cards import short_card_height
     from madtracker.ui.look import apply_look
-    from madtracker.ui.surface import RIDER_RESULT_ROWS
 
     apply_look(qapp)
     c = make_app()
     win = c.main
-    win.resize(1366, 768)
-    win.show()
     select(c, POINTS)
     late = "Wren Talbot,Iker Solano,Mina Varga,Otto Brennan,Zara Quell,Teo Marchetti".split(",")
     for i, name in enumerate(late):
@@ -3365,22 +3363,43 @@ def test_a_16_rider_points_race_keeps_three_standings_rows_on_a_1366_by_768_wind
         c.store.add_race_entry(c.live.race_id, rider_id)
     c.live.reload()
     c.refresh()
-    QApplication.processEvents()
+    # Shown with the whole field in it. A display with no edge lets the
+    # window grow to its field over a few passes, where a real screen
+    # holds it; the layout is read once it has stopped.
+    win.resize(1366, 768)
+    win.show()
+    for _ in range(40):
+        height = win.height()
+        win.layout().activate()
+        QApplication.processEvents()
+        if win.height() == height:
+            break
     grid, table = win.surface.cards, win.surface.table
     assert len(grid.cards) == 16
-    click(*B_RIDERS[:5])(c)
+
+    def layout():
+        QApplication.processEvents()
+        s = win.surface
+        return (
+            grid.height(),
+            {card.height() for card in grid.cards},
+            s.record_button.mapTo(s, QPoint(0, 0)).y(),
+            table.mapTo(s, QPoint(0, 0)).y(),
+        )
+
+    # The cards are where the score is entered, so they keep the room
+    # they start with: the standings never take it back, and no click
+    # moves the cards, Record Sprint, or the table.
+    start = layout()
+    assert grid.height() >= grid.needed_height(), "every card shows without scrolling"
+    click(B_RIDERS[0])(c)
+    assert layout() == start
+    click(*B_RIDERS[1:5])(c)
     record(c)
+    assert layout() == start
     click(*B_RIDERS[5:8])(c)
-    QApplication.processEvents()
-    # Mid-sprint the standings are read: the cards go short and scroll
-    # before the table drops under its fewest rows (three, with cards
-    # of a finger's size).
-    assert table.viewport().height() >= RIDER_RESULT_ROWS * table.rowHeight(0)
-    assert {card.height() for card in grid.cards} == {short_card_height(True)}
-    assert grid.verticalScrollBar().maximum() > 0
-    # Whole rows of cards, none cut by the grid's bottom edge.
-    step = short_card_height(True) + grid.grid.spacing()
-    assert (grid.height() - 2 + grid.grid.spacing()) % step == 0
+    assert layout() == start
+    assert table.isVisibleTo(win.surface) and table.viewport().height() > 0
 
 
 def test_a_62_rider_roster_shows_eight_rows_on_a_1366_by_768_window(app):
