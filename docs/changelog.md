@@ -2,7 +2,7 @@
 
 What changed in each release build. Newest first, AI generated.
 
-## Unreleased
+## 1.2.0 (2026-Dec-06)
 
 - Removed the ruleset option **Lapped riders are placed by laps down**. A lapped Scratch Race rider who stays in is now always placed by laps down (USAC 2C4). This behavior is the same as the previous default of the box being checked. This is a breaking change. It will change the result of any past race where 1) this option had been set to off (from its default) and 2) a rider was automatically marked DNF in a Scratch Race after going a lap down.
 - A withdrawn rider or team is taken off the scoreboard while the race runs (so it only shows who is still racing). The rider or team is shown again, placed, once the race is completed.
