@@ -169,14 +169,14 @@ def staged_rows(s: LiveRace) -> list[tuple[str, str]]:
 def test_place_last_marks_from_the_back_and_numbers_from_the_field_left(store, make_race, ids):
     s = chase(store, make_race)
     assert s.rider_actions(ids[9])[0] == (rc.PLACE_LAST, "Place Last")
-    assert not s.screen().rest_together, "nobody placed yet"
+    assert s.screen().rest_together and not s.screen().rest_enabled, "nobody placed yet"
     ok(s.act(ids[9], "place_last"))
     assert s.state == "setup" and s.state_label() == "Racing"
     assert staged_rows(s) == [("Ben Szymanski", "4")]
     assert s.undo_text() == "Undo: #9 Ben Szymanski placed 4th"
     screen = s.screen()
     assert "Ben Szymanski" not in live_names(s)
-    assert screen.rest_together
+    assert screen.rest_together and screen.rest_enabled
     # A second Place Last is not offered; Undo is the way back.
     assert rc.PLACE_LAST not in [k for k, _ in s.rider_actions(ids[9])]
     refused = s.act(ids[9], "place_last")
@@ -271,7 +271,7 @@ def test_a_dnf_that_makes_the_front_and_back_cover_everyone_completes(store, mak
 
 def test_place_the_rest_together_gives_the_middle_an_equal_placing(store, make_race, ids):
     s = chase(store, make_race, (7, 12, 33, 9, 19, 24, 3))
-    assert not s.screen().rest_together
+    assert s.screen().rest_together and not s.screen().rest_enabled
     refused = s.place_rest_together()
     assert not refused.ok and refused.message == "Place at least one rider first."
     ok(s.click(ids[33]))
@@ -308,17 +308,20 @@ def test_place_the_rest_together_gives_the_middle_an_equal_placing(store, make_r
     assert s.screen().rest_together
 
 
-def test_place_the_rest_together_is_offered_only_while_two_or_more_are_unplaced(
+def test_place_the_rest_together_stays_open_down_to_the_last_rider_of_a_finish_order(
     store, make_race, ids, house
 ):
     s = chase(store, make_race)
     ok(s.click(ids[7]))
     ok(s.act(ids[9], "place_last"))
-    assert s.screen().rest_together
+    assert s.screen().rest_enabled
     ok(s.click(ids[12]))
-    assert not s.screen().rest_together
-    refused = s.place_rest_together()
-    assert not refused.ok and refused.message == "Only one rider is left to place."
+    # One rider left is still the rest: the button does what their card does.
+    assert s.screen().rest_together and s.screen().rest_enabled
+    ok(s.place_rest_together())
+    assert s.state == "provisional" and not s.screen().rest_together
+    assert sorted(ranks(s).values()) == [1, 2, 3, 4]
+    assert all(not r.notes for r in s.standings().rows)
     e = LiveRace(store, make_race("elimination", [3, 5, 7, 8], house.elimination()))
     ok(e.click(ids[3]))
     assert not e.screen().rest_together

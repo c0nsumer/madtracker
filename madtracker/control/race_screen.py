@@ -108,11 +108,15 @@ class Screen:
     # The recorded sprints whose column header reopens them for correction.
     open_sprints: tuple[int, ...] = ()
     current_sprint: int | None = None
+    # Record Sprint is in view from the first sprint through the final
+    # one, which records on its last click and so shows it closed: a
+    # button that left would move the table under it.
     record: bool = False
     record_enabled: bool = False
-    # Place the Rest Together, in Record Sprint's slot: a finish order
-    # with someone placed and two or more still to place.
+    # Place the Rest Together, in Record Sprint's slot, for the whole of
+    # a finish order, and open once someone is placed.
     rest_together: bool = False
+    rest_enabled: bool = False
     # The race's own menu, on the task line's ⋯: every item with why it
     # is closed, or None; a format with no menu has no strip.
     race_menu: tuple[tuple[str, str, str | None], ...] = ()
@@ -171,9 +175,10 @@ def screen(race: LiveRace) -> Screen:
         sprint_headers_open=bool(open_sprints),
         open_sprints=open_sprints,
         current_sprint=_current_sprint(race, recorded),
-        record=task.record,
+        record=task.record or task.kind == "final_sprint",
         record_enabled=task.record_enabled,
-        rest_together=race._rest_offered(st, task),
+        rest_together=race._rest_shown(st, task),
+        rest_enabled=race._rest_offered(st, task),
         race_menu=race_menu,
         race_actions=tuple((key, label) for key, label, why in race_menu if why is None),
         mark_final=review and race.race.state == "provisional",

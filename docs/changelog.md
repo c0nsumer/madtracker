@@ -32,6 +32,7 @@ What changed in each release build. Newest first, AI generated.
 - Fixed the Slant Strokes texture's lines being stepped. The strokes are a little narrower and now run as unbroken lines.
 - The scoreboard's motion is paced by a precise timer, so it is smoother on Windows.
 - Fixed the **Edit** and **Score** switch's two sides standing past the lower edge of its frame.
+- **Place the Rest Together** and **Record Sprint** stay in place for the whole race, grayed when they can't be used, instead of appearing and disappearing and moving the scoring window's layout. **Place the Rest Together** also works with one rider left.
 
 ## 1.1.5 (2026-Oct-30)
 

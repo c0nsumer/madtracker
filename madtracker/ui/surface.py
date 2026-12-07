@@ -251,7 +251,6 @@ class Surface(QFrame):
         # that completes the order, so it sits where the scorer's hand
         # already goes.
         self.rest_button = primary_button(REST_TOGETHER_LABEL)
-        self.rest_button.setToolTip("All remaining riders share the next place")
         self.rest_button.clicked.connect(self.rest_together_requested)
         self.final_button = primary_button("Mark Final")
         self.final_button.clicked.connect(self.final_requested)
@@ -408,10 +407,18 @@ class Surface(QFrame):
             record_tip = ""
         elif screen.task.kind == "blocked":
             record_tip = screen.task.text
+        elif screen.task.kind == "final_sprint":
+            record_tip = f"Final sprint requires placing all {screen.noun}s"
         else:
             record_tip = f"Click the {screen.noun}s in order first"
         self.record_button.setToolTip(record_tip)
         self.rest_button.setVisible(screen.rest_together)
+        self.rest_button.setEnabled(screen.rest_enabled)
+        self.rest_button.setToolTip(
+            "All remaining riders share the next place"
+            if screen.rest_enabled
+            else f"Place at least one {screen.noun} first"
+        )
         self.final_button.setVisible(screen.mark_final)
         self.reopen_button.setVisible(screen.reopen)
         # Side by side, a result with no cards left gives the standings

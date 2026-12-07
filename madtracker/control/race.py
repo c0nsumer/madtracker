@@ -1292,13 +1292,29 @@ class LiveRace:
             return f"{who} is {row.status}. Undo takes it back."
         return f"{who} already has a place. Undo takes it back."
 
+    def _rest_shown(self, st: Standings, task: Task) -> bool:
+        """Whether Place the Rest Together is in view: a finish order from its first click to its last.
+
+        The button holds its slot for the whole order, closed or open, so
+        nothing under it moves as the places are clicked.
+        """
+        return (
+            self.kind == "placings"
+            and task.kind == "order"
+            and not task.editing
+            and not st.is_complete
+        )
+
     def _rest_offered(self, st: Standings, task: Task) -> bool:
-        """Whether Place the Rest Together shows: someone placed, two or more not."""
-        if self.kind != "placings" or task.kind != "order" or task.editing or st.is_complete:
+        """Whether Place the Rest Together is open: someone placed, someone not.
+
+        One rider left is still the rest: the button then does what a
+        click on that rider's card does.
+        """
+        if not self._rest_shown(st, task):
             return False
         placed = self._placed_ids(st)
-        left = [e for e in self._field_left(st) if e not in placed]
-        return bool(placed) and len(left) >= 2
+        return bool(placed) and any(e not in placed for e in self._field_left(st))
 
     @_store_errors
     def place_rest_together(self) -> Outcome:
@@ -1317,9 +1333,7 @@ class LiveRace:
                 return Outcome(False, FINAL_TEXT)
             if self.kind != "placings" or task.kind != "order":
                 return Outcome(False, "There is no finish order to complete now.")
-            if not self._placed_ids(st):
-                return Outcome(False, f"Place at least one {self.noun} first.")
-            return Outcome(False, f"Only one {self.noun} is left to place.")
+            return Outcome(False, f"Place at least one {self.noun} first.")
         groups = self.staged(st)
         tail = self.staged_tail(st)
         placed = self._placed_ids(st)

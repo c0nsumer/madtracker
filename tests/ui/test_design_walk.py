@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 import pytest
 from apps import demo_data_dir, dispose_app
 from logbook import event_log
-from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QSettings, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QDialog, QFileDialog, QLabel
 
@@ -470,7 +470,7 @@ WALK: dict[str, tuple[int, list[Step]]] = {
                 Expect(
                     "Start list",
                     "Click riders in the order they finish.",
-                    [],
+                    [REST],
                     10,
                     "pre_race",
                     rc.NOTHING_TO_UNDO_LABEL,
@@ -799,7 +799,7 @@ WALK: dict[str, tuple[int, list[Step]]] = {
                 Expect(
                     "Final sprint",
                     "Final sprint: click every rider in order.",
-                    [],
+                    ["Record Sprint"],
                     10,
                     "sprint_points",
                     "Undo: Sprint 2 recorded",
@@ -815,7 +815,7 @@ WALK: dict[str, tuple[int, list[Step]]] = {
                 Expect(
                     "Final sprint",
                     "Final sprint: click every rider in order.",
-                    [],
+                    ["Record Sprint"],
                     10,
                     "sprint_points",
                     "Undo: #4 Corey Abernathy placed 1st",
@@ -832,7 +832,7 @@ WALK: dict[str, tuple[int, list[Step]]] = {
                 Expect(
                     "Final sprint",
                     "Final sprint: click every rider in order.",
-                    [],
+                    ["Record Sprint"],
                     9,
                     "sprint_points",
                     "Undo: #7 Maya Petrakis marked Out of the Finish (Mishap)",
@@ -1031,7 +1031,7 @@ WALK: dict[str, tuple[int, list[Step]]] = {
                 Expect(
                     "Final sprint",
                     "Final sprint: click every team in order.",
-                    [],
+                    ["Record Sprint"],
                     5,
                     "madison",
                     "Undo: Sprint 3 recorded",
@@ -1046,7 +1046,7 @@ WALK: dict[str, tuple[int, list[Step]]] = {
                 Expect(
                     "Final sprint",
                     "Final sprint: click every team in order.",
-                    [],
+                    ["Record Sprint"],
                     4,
                     "madison",
                     "Undo: Black marked Out of the Finish (Mishap)",
@@ -1354,7 +1354,7 @@ WALK["tempo race withdrawn"] = (
             Expect(
                 "Final sprint",
                 "Final sprint: click every rider in order.",
-                [],
+                ["Record Sprint"],
                 9,
                 "sprint_points",
                 "Undo: Sprint 2 recorded",
@@ -1369,7 +1369,7 @@ WALK["tempo race withdrawn"] = (
             Expect(
                 "Final sprint",
                 "Final sprint: click every rider in order.",
-                [],
+                ["Record Sprint"],
                 8,
                 "sprint_points",
                 "Undo: #51 Hana Yoon marked Withdrawn",
@@ -2559,9 +2559,15 @@ def test_place_the_rest_together_sits_in_record_sprints_slot_and_is_primary(app)
     c = app
     s = c.main.surface
     select(c, CHASE)
-    assert not s.rest_button.isVisibleTo(s), "nobody placed yet"
+    # In view and closed before the first place, so the table under it
+    # does not move when the button opens.
+    assert s.visible_buttons() == [REST] and not s.rest_button.isEnabled()
+    assert s.rest_button.toolTip() == "Place at least one rider first"
+    table_y = s.table.mapTo(s, QPoint(0, 0)).y()
     assert c.click(c.live.roster.resolve("7"))
-    assert s.visible_buttons() == [REST]
+    assert s.visible_buttons() == [REST] and s.rest_button.isEnabled()
+    assert s.rest_button.toolTip() == "All remaining riders share the next place"
+    assert s.table.mapTo(s, QPoint(0, 0)).y() == table_y
     assert s.rest_button.styleSheet() == s.record_button.styleSheet()
     assert s.rest_button.minimumHeight() == s.record_button.minimumHeight()
     # The button itself, through the window's signal to the controller.
