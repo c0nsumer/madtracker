@@ -19,7 +19,7 @@ What changed in each release build. Newest first, AI generated.
 - A Sprint Final and a Keirin Final no longer offer a tie. A dead heat there is rerun (USAC 2F12, 2H2), and the scorer enters the order after the rerun.
 - In the ruleset editor, **Scratch Race and Others** is now the last tab.
 - The results PDF prints the points of a rider or team marked Did Not Finish, in gray. Before, the row had no figures, though the points still counted in a Team Omnium by Points.
-- The Scoring help's shared rules open with what each of **Did Not Start**, **Did Not Finish**, **Disqualify**, and **Withdrawn** does to the rider's place.
+- The Scoring help has a shorter **All formats** section, after **Rulesets**, that says what each of **Did Not Start**, **Did Not Finish**, **Disqualify**, and **Withdrawn** does to the rider's place.
 - The Scoring help for the Win-and-Out no longer describes a dead heat on a bell lap or a lap winner marked Did Not Finish, which the scoring window does not offer.
 - The scoreboard has a new look, contributed by a rider at the venue. This is a large set of visual improvements: larger names and totals, each Madison team's color carried across its row, and score changes that play on the scoreboard as they happen. The separate sprint card is gone.
 - Settings has **Scoreboard texture**: Slant Strokes, Chevrons, Dots, None, or the venue's own shape from an SVG file, with a small preview beside the dropdown.

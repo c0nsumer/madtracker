@@ -76,7 +76,7 @@ HELP_HERE: dict[str, tuple[str, str | None]] = {
 }
 KEY_ROLE = Qt.ItemDataRole.UserRole
 SECTION_ROLE = Qt.ItemDataRole.UserRole + 1
-# Wide enough for "Rules shared by every format" under its page.
+# Wide enough for most section headings under their page.
 CONTENTS_W = 290
 # Back and Forward: a glyph alone, as a browser's, square at the
 # dialogs' control height.

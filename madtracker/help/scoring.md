@@ -6,20 +6,9 @@ This page explains how MadTracker works out the result of each format.
 
 The articles named below are from the USA Cycling Rulebook Version 8•25 and are cited as the book writes them, eg: 2M2(f). (As of mid-October 2026, when this software was written, the current rulebook PDF said Version 7•2025 on the title page and some footers, but later indicates the changes in 8•25.)
 
-## Rules shared by every format
-
-- A tie shares a place, and the next place is skipped: 1, 2, 2, 4.
-- **Did Not Start**: the rider is out of the result. The sheet shows DNS.
-- **Did Not Finish**: the rider leaves the race and gets no place. They keep any points they scored and are listed after every finisher; the sheet shows DNF. In an [Elimination](#elimination-usac-2e), they're placed as the next rider out.
-- **Disqualify**: the officials remove the rider from the result. The sheet shows DQ, and their place goes to the riders behind them.
-- **Withdrawn**: the officials pull the rider and place them, after everyone still racing. It's on the card's ⋯ and the row's ⋯, and it's also for a rider the officials classify as though pulled. In the Four-Race Omnium's Scratch Race and Tempo Race, that's a rider two laps down, pulled or not (2O3(e); see [The four kinds](multi-race-standings.md#the-four-kinds)). In any race it's a pulled rider the Chief Referee has placed (1M6(d)). Mark it at that moment: the card stays, grayed, with "Withdrawn" on it, and the rider ranks after every rider who finishes, so the latest withdrawn ranks highest (a rider who later abandons is not placed, so that place closes up). When several are pulled together, mark them in the order the officials give, lowest first. Their points and laps stay as figures, and the sheet shows "Withdrawn" under the name. They are taken off the scoreboard while the race runs, and shown again at their place on the result. Don't mark them Did Not Finish for it. Withdrawn is offered in the races placed at the line, the Points Race, the Madison, and the Tempo Race; an Elimination clicks a pulled rider out instead, and the Win-and-Out has no rule for it. **Undo** takes it back, and **Disqualify** on the withdrawn rider's ⋯ replaces it.
-- A rider already marked Did Not Start or Did Not Finish can still be disqualified, from the result row's ⋯: the DQ replaces the earlier mark, and **Undo** puts it back.
-- A race entry in the file includes a copy of the rules it was made with. Editing a ruleset later doesn't change the rules used by past races.
-- While a race runs, each row of the standings has a ⋯ with the same actions as the rider's card, except the moves of a place being built, which stay on the card. The card's **+1** and **−1** are **Gained a Lap** and **Lost a Lap** on the row's ⋯. A right-click (or a long press) on a card or a row opens its ⋯ menu. A rider placed, out, or marked keeps a grayed card in the same spot with the place or the status on it. A click on a grayed card does nothing. Its ⋯ holds the same items as the rider's row.
-
 ## Rulesets
 
-A ruleset changes numbers, not methods. For example, these are the sort of things that can be changed in the rulesets:
+A ruleset changes numbers used for calculation, not scoring methodology. For example, these are the sort of things that can be changed in the rulesets:
 
 - The sprint points for the [Points Race](#points-race-usac-2m) and the [Madison](#madison-usac-2n) and whether they give double points for the last sprint
 - The [Tempo Race](#tempo-race-usac-2p) points per sprint
@@ -32,6 +21,17 @@ It can also give a format the venue's own name (**Shown as**), eg: "Devil" for t
 The built-in ruleset, **USAC 2025 + Club formats**, is aligned with the USAC rulebook's values and club values chosen from surveying clubs that post their rules to the internet. This built-in ruleset can't be changed, but it can be copied to a new set which can be edited and set as the new default (**Rulesets...** in [Settings](getting-started.md#settings)).
 
 A sprint points table is typed first place first, eg: "10, 7, 5, 3, 2, 1". Spaces, semicolons, or hyphens between numbers are accepted. Whole numbers from 0 to 999 only; anything else is refused on the red line when you click **Save**. An empty field shows the rulebook's default table in gray.
+
+**Note**: A race is recorded in the database with the rules it was made with. Editing a ruleset later doesn't change past races.
+
+## All formats
+
+- A tie shares a place, and the next place is skipped: 1, 2, 2, 4.
+- **Did Not Start**: the rider is out of the result. The sheet shows DNS.
+- **Did Not Finish**: the rider leaves the race and gets no place. They keep any points they scored and are listed after every finisher; the sheet shows DNF. In an [Elimination](#elimination-usac-2e), they're placed as the next rider out.
+- **Disqualify**: the officials remove the rider from the result. The sheet shows DQ, and their place goes to the riders behind them.
+- **Withdrawn**: the officials pull the rider and place them, after everyone still racing. When several are pulled together, mark them in the order the officials give, lowest first.
+- A rider already marked Did Not Start or Did Not Finish can still be disqualified, from the result row's ⋯: the DQ replaces the earlier mark, and **Undo** puts it back.
 
 ## Scratch Race (USAC 2C)
 
