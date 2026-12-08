@@ -7,6 +7,9 @@ from pathlib import Path
 from madtracker.control.backups import (
     backups_in,
     lock_path,
+    mark_closed,
+    mark_open,
+    marker_path,
     restore_question,
     rotate,
     take_backup,
@@ -173,3 +176,21 @@ def test_a_backup_is_named_by_when_it_was_taken():
     assert backup_name(WHEN.replace(hour=19, minute=27, second=9)) == (
         f"madtracker-{WHEN:%Y-%m-%d}-192709.sqlite"
     )
+
+
+def test_the_marker_is_never_the_data_file_nor_shared_by_two_files(tmp_path):
+    """A save box takes any name, so a data file may be named with .open,
+    and two files in a folder may differ only in their suffix."""
+    path = tmp_path / "practice.open"
+    store = Store.open(path)
+    store.add_event("Practice", "2026-10-10")
+    assert marker_path(path) != path
+    assert not mark_open(path)
+    store.close()
+    mark_closed(path)
+    assert not marker_path(path).exists()
+    again = Store.open(path)
+    assert [e.name for e in again.events()] == ["Practice"]
+    again.close()
+    assert marker_path(tmp_path / "season.sqlite") != marker_path(tmp_path / "season.db")
+    assert marker_path(path) != lock_path(path)

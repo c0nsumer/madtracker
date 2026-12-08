@@ -13,7 +13,7 @@ This describes schema version 4 (`PRAGMA user_version = 4`) and action payload v
 
 While the app runs, recent commits can sit in `madtracker.sqlite-wal` (with `-shm` beside it) and not yet be in the main file. So a plain copy of the `.sqlite` alone, taken then, can miss entries or be inconsistent. A clean close checkpoints the WAL (`wal_checkpoint(TRUNCATE)`), after which the `.sqlite` holds everything. For a copy, use an app backup or a cleanly closed file.
 
-A marker file named after the data file (`madtracker.open` for `madtracker.sqlite`) is created on open and removed on a clean close. If it's there and the app isn't running, the last session crashed (the data is fine; SQLite recovers the WAL on the next open). While a window has the file open, it also holds a lock file named after the data file (`madtracker.sqlite.lock`). A second copy of the app refuses a file whose lock another window holds. A lock left by a crash doesn't refuse anything: the app sees that its process is gone and takes the lock over.
+A marker file named after the data file (`madtracker.sqlite.open` for `madtracker.sqlite`) is created on open and removed on a clean close. If it's there and the app isn't running, the last session crashed (the data is fine; SQLite recovers the WAL on the next open). While a window has the file open, it also holds a lock file named after the data file (`madtracker.sqlite.lock`). A second copy of the app refuses a file whose lock another window holds. A lock left by a crash doesn't refuse anything: the app sees that its process is gone and takes the lock over.
 
 ## Reading the file safely
 

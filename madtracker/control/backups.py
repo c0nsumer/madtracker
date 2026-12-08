@@ -227,12 +227,15 @@ def run_backup(
 
 
 def marker_path(data_file: Path) -> Path:
-    """The marker beside a data file: madtracker.sqlite has madtracker.open.
+    """The marker beside a data file: madtracker.sqlite has madtracker.sqlite.open.
 
     Named after the file rather than fixed per folder, so two data files
-    kept in one folder never answer for each other's last close.
+    kept in one folder never answer for each other's last close. The
+    whole name is kept, as the lock's is: a marker named from the stem
+    would be the data file itself for a file named with .open, and one
+    marker for two files that differ only in their suffix.
     """
-    return data_file.with_name(data_file.stem + ".open")
+    return data_file.with_name(data_file.name + ".open")
 
 
 def lock_path(data_file: Path) -> Path:
