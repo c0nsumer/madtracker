@@ -113,6 +113,38 @@ def test_the_grouped_shape_keeps_its_parents_transform(qapp):
     assert abs(cell.width() - texture.PITCH_X * texture.TILE_H / 2) <= 1
 
 
+def test_an_unseen_page_rectangle_before_the_artwork_is_passed_over(qapp):
+    """A drawing program's export often leads with a rectangle the size
+    of the page that draws nothing; the shape is the first one with ink."""
+    ns = 'xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"'
+    art = '<path d="M20 90L50 10L80 90Z"/>'
+    unseen = {
+        "style rule": '<style>.a{fill:none}</style><rect class="a" width="100" height="100"/>',
+        "transparent": '<rect width="100" height="100" fill="transparent"/>',
+        "no opacity": '<rect width="100" height="100" opacity="0"/>',
+        "no fill opacity": '<rect width="100" height="100" fill-opacity="0"/>',
+        "hidden": '<rect width="100" height="100" visibility="hidden"/>',
+        "grouped": '<g opacity="0"><rect width="100" height="100"/></g>',
+    }
+    alone = texture.first_shape_svg(f"<svg {ns}>{art}</svg>".encode())
+    want = texture.Texture(alone).cell(1.0, 1.0).size()
+    for name, first in unseen.items():
+        svg = texture.first_shape_svg(f"<svg {ns}>{first}{art}</svg>".encode())
+        assert svg is not None, name
+        assert not texture.fills_its_box(svg), name
+        assert texture.Texture(svg).cell(1.0, 1.0).size() == want, name
+
+
+def test_a_file_of_shapes_that_draw_nothing_is_refused_after_a_few_tries(qapp, monkeypatch):
+    ns = 'xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"'
+    rects = '<rect width="100" height="100" fill="transparent"/>' * 200
+    renders = []
+    real = texture._ink_bounds
+    monkeypatch.setattr(texture, "_ink_bounds", lambda r: renders.append(1) or real(r))
+    assert texture.first_shape_svg(f"<svg {ns}>{rects}</svg>".encode()) is None
+    assert len(renders) == texture.MAX_SHAPE_TRIES
+
+
 def test_first_shape_rejects_hostile_and_empty_svgs(qapp):
     ns = 'xmlns="http://www.w3.org/2000/svg"'
     bomb = (

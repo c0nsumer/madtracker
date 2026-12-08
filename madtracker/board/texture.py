@@ -7,6 +7,7 @@ the same pattern under every row.
 """
 
 import functools
+import itertools
 from importlib.resources import files
 from xml.etree import ElementTree as _writer  # writes only; parsing is defusedxml's
 
@@ -97,43 +98,29 @@ def _declared(el, name: str) -> str | None:
     return value.strip() if value else None
 
 
-def first_shape_svg(data: bytes) -> bytes | None:
-    """The SVG reduced to its first filled shape, tagged ``id="tile"``, or None.
+# How many shapes are rendered in the search for one with ink: each try
+# is a render, and a hostile file could hold thousands that draw nothing.
+MAX_SHAPE_TRIES = 16
 
-    Hostile input is refused: an oversize file, malformed XML, an entity
-    bomb or external entity (defusedxml raises), or no filled shape. The
-    shape keeps its ancestors' transforms; everything else that draws is
-    dropped, so the renderer's measure of the document is the shape's.
-    """
-    if len(data) > MAX_SVG_BYTES:
-        return None
-    try:
-        root = ElementTree.fromstring(data)
-    except Exception:
-        return None
-    if _local(root.tag) != "svg":
-        return None
-    chain: list = []
 
-    def find(el, inherited: str | None) -> bool:
-        for child in el:
-            tag = _local(child.tag)
-            if tag in _NOT_DRAWN or _declared(child, "display") == "none":
-                continue
-            fill = _declared(child, "fill") or inherited
-            if tag in _SHAPES and fill != "none":
-                chain.append((el, child))
-                return True
-            if find(child, fill):
-                chain.append((el, child))
-                return True
-        return False
+def _filled_shapes(el, inherited: str | None, above: tuple = ()):
+    """Each shape not declared unfilled, in document order, with its chain of (parent, child) pairs."""
+    for child in el:
+        tag = _local(child.tag)
+        if tag in _NOT_DRAWN or _declared(child, "display") == "none":
+            continue
+        fill = _declared(child, "fill") or inherited
+        chain = ((el, child), *above)
+        if tag in _SHAPES and fill != "none":
+            yield chain
+        else:
+            yield from _filled_shapes(child, fill, chain)
 
-    if not find(root, _declared(root, "fill")):
-        return None
+
+def _reduced(root, chain) -> bytes:
+    """The document with the chain's shape tagged ``id="tile"`` and nothing else that draws."""
     tile = chain[0][1]
     keep = {id(el) for pair in chain for el in pair}
-    keep.add(id(tile))
     for parent, _ in chain:
         for child in list(parent):
             if id(child) not in keep and _local(child.tag) in _DRAWS:
@@ -150,8 +137,42 @@ def first_shape_svg(data: bytes) -> bytes | None:
             kept = [d for d in style.split(";") if d.partition(":")[0].strip() != "filter"]
             el.set("style", ";".join(kept))
     tile.set("id", "tile")
-    out = _writer.tostring(root, encoding="utf-8")
-    return out if _measure(out) is not None else None
+    return _writer.tostring(root, encoding="utf-8")
+
+
+def first_shape_svg(data: bytes) -> bytes | None:
+    """The SVG reduced to its first shape that draws, tagged ``id="tile"``, or None.
+
+    Hostile input is refused: an oversize file, malformed XML, an entity
+    bomb or external entity (defusedxml raises), or no filled shape. The
+    shape keeps its ancestors' transforms; everything else that draws is
+    dropped, so the renderer's measure of the document is the shape's.
+
+    A drawing program often writes an unseen rectangle the size of the
+    page before the artwork, unfilled by a style rule, a transparent
+    fill, or no opacity. Whether a shape draws is the renderer's answer,
+    so a shape that leaves no ink is passed over for the next.
+    """
+    if len(data) > MAX_SVG_BYTES:
+        return None
+    for n in range(MAX_SHAPE_TRIES):
+        # Parsed again for each try: reducing the document to one shape
+        # removes the others.
+        try:
+            root = ElementTree.fromstring(data)
+        except Exception:
+            return None
+        if _local(root.tag) != "svg":
+            return None
+        shapes = _filled_shapes(root, _declared(root, "fill"))
+        chain = next(itertools.islice(shapes, n, None), None)
+        if chain is None:
+            return None
+        out = _reduced(root, chain)
+        renderer = QSvgRenderer(QByteArray(out))
+        if renderer.isValid() and _ink_bounds(renderer) is not None:
+            return out if _measure(out) is not None else None
+    return None
 
 
 def _measure(svg: bytes) -> tuple[QSvgRenderer, QRectF] | None:
