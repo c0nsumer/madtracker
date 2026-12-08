@@ -1069,6 +1069,9 @@ class Store:
                     "DELETE FROM race_entry WHERE race_id = ? AND rider_id = ?",
                     (race_id, rider_id),
                 )
+                # The race's staged clicks name the rider by id, and a rider
+                # added later may be given that id again.
+                conn.execute("DELETE FROM setting WHERE key LIKE ?", (f"race/{race_id}/%",))
             conn.execute(
                 "DELETE FROM roster_entry WHERE event_id = ? AND rider_id = ?", (event_id, rider_id)
             )

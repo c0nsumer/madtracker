@@ -396,6 +396,35 @@ def test_the_rider_a_dead_row_names_can_leave_and_be_deleted_and_their_id_reused
     assert dead and all("Yara Young" in row.text for row in dead)
 
 
+def test_a_rider_off_the_roster_takes_their_staged_click_and_a_reused_id_starts_clean(
+    store, make_race, ids, event
+):
+    """A click not yet an entry is kept by rider id. Unticked in Choose
+    Riders, the rider leaves the race's field, and the click goes with
+    them, or the next rider added, given the freed id, would stand placed."""
+    from madtracker.control.roster import enter_on_roster
+
+    event_id, _ = event
+    zed = store.add_rider("Zed", "Zulu")
+    enter_on_roster(store, event_id, zed.rider_id, 99)
+    race_id = make_race("chase", [7, 12], R.placings_rules())
+    store.add_race_entry(race_id, zed.rider_id)
+    live = LiveRace(store, race_id)
+    play(live, [("click", "99")])
+    assert live.undo_text() == "Undo: #99 Zed Zulu placed 1st"
+    assert not store.has_live_actions(race_id)
+    store.remove_entry(event_id, zed.rider_id)
+    store.delete_rider(zed.rider_id)
+    new = store.add_rider("Yara", "Young")
+    assert new.rider_id == zed.rider_id, "SQLite hands the freed id on"
+    enter_on_roster(store, event_id, new.rider_id, 98)
+    store.add_race_entry(race_id, new.rider_id)
+    live = LiveRace(store, race_id)
+    assert live.undo_text() == "Nothing to Undo"
+    assert not any(card.done for card in live.screen().cards)
+    assert not any(row.staged for row in live.screen().rows)
+
+
 def test_merge_and_delete_follow_the_field_not_the_dead_rows(store, make_race, ids, event):
     event_id, _ = event
     race_id = make_race("chase", [7, 12, 33], R.placings_rules())

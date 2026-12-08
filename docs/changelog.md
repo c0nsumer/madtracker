@@ -2,6 +2,11 @@
 
 What changed in each release build. Newest first, AI generated.
 
+## Unreleased
+
+- Fixed a data file named with `.open` (eg: `practice.open`) being damaged when opened and deleted when closed. The marker file beside an open data file is now named after the whole file name (`madtracker.sqlite.open`).
+- Fixed a rider added to a race showing as already placed. This happened when a rider was clicked for a place, then unticked in **Choose Riders...** and deleted before the place was recorded, and a new rider was added to the same race.
+
 ## 1.2.0 (2026-Dec-06)
 
 - Removed the ruleset option **Lapped riders are placed by laps down**. A lapped Scratch Race rider who stays in is now always placed by laps down (USAC 2C4). This behavior is the same as the previous default of the box being checked. This is a breaking change. It will change the result of any past race where 1) this option had been set to off (from its default) and 2) a rider was automatically marked DNF in a Scratch Race after going a lap down.
