@@ -24,6 +24,21 @@ def test_a_failed_write_keeps_the_earlier_file_and_leaves_no_partial(tmp_path):
     assert list(tmp_path.iterdir()) == [out]
 
 
+def test_a_cleanup_that_fails_too_never_hides_the_writes_own_error(tmp_path, monkeypatch):
+    """A stick pulled mid-write refuses the partial file's removal as well."""
+    from pathlib import Path
+
+    def half(partial):
+        raise OSError("No space left on device")
+
+    def gone(self, missing_ok=False):
+        raise OSError("Input/output error")
+
+    monkeypatch.setattr(Path, "unlink", gone)
+    with pytest.raises(OSError, match="No space left"):
+        write_replacing(tmp_path / "results.csv", half)
+
+
 def test_the_csv_and_the_pdf_replace_the_earlier_file_only_once_written(
     store, event, seeded, tmp_path, monkeypatch
 ):

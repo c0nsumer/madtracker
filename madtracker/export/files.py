@@ -1,5 +1,6 @@
 """Writing an export so a failure leaves the earlier file whole."""
 
+import contextlib
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -20,5 +21,8 @@ def write_replacing(path: str | Path, write: Callable[[Path], None]) -> Path:
         write(partial)
         os.replace(partial, out)
     finally:
-        partial.unlink(missing_ok=True)
+        # A stick pulled mid-write refuses the cleanup too, and that
+        # second error would hide the write's own, the one the scorer is told.
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
     return out
