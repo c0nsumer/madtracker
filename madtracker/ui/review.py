@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QStyle,
     QStyledItemDelegate,
+    QStyleOptionHeader,
     QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
@@ -261,6 +262,44 @@ def elided_lines(text: str, metrics: QFontMetrics, width: int) -> list[str]:
     return [metrics.elidedText(line, Qt.TextElideMode.ElideRight, width) for line in lines]
 
 
+class _SprintHeader(QHeaderView):
+    """The result table's header: a sprint that reopens on a click is drawn as one.
+
+    The app's style sheet colors every header section, and a sheet's
+    color wins over a header item's own, so the sections that differ
+    are drawn here: a recorded sprint in the accent, as a link is, and
+    the sprint being clicked in the ink of the rows under it.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.open_cols: set[int] = set()
+        self.current_col: int | None = None
+
+    def paintSection(self, painter: QPainter, rect: QRect, index: int) -> None:
+        is_open = index in self.open_cols
+        if not is_open and index != self.current_col:
+            super().paintSection(painter, rect, index)
+            return
+        opt = QStyleOptionHeader()
+        self.initStyleOption(opt)
+        self.initStyleOptionForIndex(opt, index)
+        opt.rect = rect
+        text, opt.text = opt.text, ""
+        painter.save()
+        self.style().drawControl(QStyle.ControlElement.CE_Header, opt, painter, self)
+        painter.restore()
+        label = self.style().subElementRect(QStyle.SubElement.SE_HeaderLabel, opt, self)
+        painter.save()
+        font = style.ui_font()
+        heavy = index == self.current_col
+        font.setWeight(QFont.Weight.ExtraBold if heavy else QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.setPen(QColor(style.ACCENT if is_open else style.DIM))
+        painter.drawText(label, int(opt.textAlignment), text)
+        painter.restore()
+
+
 class ResultTable(QTableWidget):
     """``row_action(entrant_id, key)`` from a row's ⋯; ``sprint_clicked(n)`` from a header."""
 
@@ -284,6 +323,7 @@ class ResultTable(QTableWidget):
         # Counts the fills, so a row lit for its menu knows whether the
         # menu's own action refilled it under the light.
         self._fills = 0
+        self.setHorizontalHeader(_SprintHeader(self))
         self.horizontalHeader().sectionClicked.connect(self._header_clicked)
         # A note row's height follows its column's width, whatever changed
         # it: a resize, a scrollbar appearing, the header's own stretch.
@@ -424,13 +464,12 @@ class ResultTable(QTableWidget):
             item = self.horizontalHeaderItem(col)
             is_open = n in screen.open_sprints
             item.setToolTip(f"Reopen Sprint {n} for correction" if is_open else "")
-            item.setForeground(QColor(style.ACCENT) if is_open else QBrush())
-            if n == screen.current_sprint:
-                f = item.font()
-                f.setBold(True)
-                item.setFont(f)
-            else:
-                item.setData(Qt.ItemDataRole.FontRole, None)
+        header = self.horizontalHeader()
+        header.open_cols = {
+            col for n, col in self._sprint_columns.items() if n in screen.open_sprints
+        }
+        header.current_col = self._sprint_columns.get(screen.current_sprint)
+        header.viewport().update()
 
     def _size_columns(self) -> None:
         """Size every column to its contents, each number column at least its header's width."""

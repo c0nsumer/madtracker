@@ -9,6 +9,7 @@ What changed in each release build. Newest first, AI generated.
 - An export that fails on a removed USB stick reports the write's own error (eg: a full disk) instead of a second error from the cleanup.
 - The scoreboard texture's **Add from File...** takes an SVG that starts with an invisible page-sized rectangle, as exports from drawing programs (eg: Adobe Illustrator) often do. Before, such a file was refused as having no filled shape.
 - A Madison whose team lost a rider (the rider was deleted in **All Riders...** before the race started) no longer starts with a short team. The race waits with its task line saying which team, eg: "Team Blue has one rider. Edit Event > Program > Edit...".
+- The header of a recorded sprint (S1, S2, and so on) is drawn in the accent color, since a click on it reopens that sprint. Before, the window's style sheet hid that color.
 
 ## 1.2.0 (2026-Dec-06)
 

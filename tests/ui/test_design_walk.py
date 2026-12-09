@@ -2538,6 +2538,38 @@ def test_a_reopened_sprint_says_correcting_and_cancel_leaves_it_as_it_was(app):
     assert s.task.text() == rc.REVIEW_TEXT and s.visible_buttons() == ["Mark Final"]
 
 
+def test_a_recorded_sprints_header_is_drawn_as_the_one_that_takes_a_click(app):
+    """Nothing else on the surface says a header reopens its sprint: a
+    recorded sprint's header is in the accent, and a sprint not yet
+    recorded is not."""
+    from PySide6.QtGui import QColor
+
+    from madtracker.ui import style
+
+    c = app
+    select(c, POINTS)
+    click(*B_RIDERS[:3])(c)
+    record(c)
+    table = c.main.surface.table
+    header = table.horizontalHeader()
+    first, second = table._sprint_columns[1], table._sprint_columns[2]
+    assert header.open_cols == {first} and header.current_col == first
+    assert table.horizontalHeaderItem(first).toolTip() == "Reopen Sprint 1 for correction"
+    assert table.horizontalHeaderItem(second).toolTip() == ""
+    image = header.grab().toImage()
+    accent = QColor(style.ACCENT).rgb()
+
+    def accent_ink(col: int) -> bool:
+        left, width = header.sectionViewportPosition(col), header.sectionSize(col)
+        return any(
+            image.pixel(x, y) == accent
+            for x in range(left, left + width)
+            for y in range(image.height())
+        )
+
+    assert accent_ink(first) and not accent_ink(second)
+
+
 def test_leaving_a_reopened_sprint_cancels_it(app):
     c = app
     _points_in_review(c)
