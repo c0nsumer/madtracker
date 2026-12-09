@@ -78,7 +78,7 @@ from madtracker.control.describe import (
     race_shortened_note,
     who,
 )
-from madtracker.control.formats import NO_LAP_FORMATS, NO_TIE_FORMATS, TEAM_FORMATS
+from madtracker.control.formats import NO_LAP_FORMATS, NO_TIE_FORMATS, TEAM_FORMATS, TEAM_SIZE
 from madtracker.control.race_screen import Card, ResultRow, Screen
 from madtracker.control.race_words import (
     ACTION_CODES,
@@ -129,6 +129,7 @@ from madtracker.control.roster import (
     field_rows,
     individual_entrants,
     team_entrants,
+    team_refusal,
 )
 from madtracker.dates import show_time
 from madtracker.scoring import actions_from_rows, compute_for_format, validate_for_format
@@ -584,6 +585,10 @@ class LiveRace:
             entrants = individual_entrants(field)
         # Kept for the task: a field that cannot be scored waits in setup.
         self.field_problem = field_refusal(field)
+        if team and not self.field_problem:
+            self.field_problem = team_refusal(
+                ((e.team, len(e.names)) for e in entrants), TEAM_SIZE.get(self.format_key)
+            )
         self.roster = Roster(entrants, roster_bibs)
         self.kind = kind_for(self.engine, self.roster.is_team)
         self.noun = "team" if self.roster.is_team else "rider"

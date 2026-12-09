@@ -425,6 +425,28 @@ def test_a_rider_off_the_roster_takes_their_staged_click_and_a_reused_id_starts_
     assert not any(row.staged for row in live.screen().rows)
 
 
+def test_a_team_left_short_by_a_deleted_rider_waits_for_its_riders(store, make_race, ids, house):
+    """Edit Riders deletes a rider who has not raced, and their Madison
+    team is then a rider short, or nobody: the race waits, as it does for
+    a missing bib, until the race's dialog makes the team whole."""
+    race_id = make_race(
+        "madison", [7, 12, 3, 5], house.madison(1), teams=[("Blue", 7, 12), ("Red", 3, 5)]
+    )
+    live = LiveRace(store, race_id)
+    assert live.task().kind != "blocked"
+    store.delete_rider(ids[7])
+    live = LiveRace(store, race_id)
+    assert live.task().kind == "blocked"
+    assert live.task().text == "Team Blue has one rider. Edit Event > Program > Edit..."
+    refused = live.click(live.roster.resolve("Red"))
+    assert not refused.ok and refused.message == live.task().text
+    store.delete_rider(ids[12])
+    live = LiveRace(store, race_id)
+    assert live.task().text == "Team Blue has no riders. Edit Event > Program > Edit..."
+    assert not live.mark_final().ok
+    assert not store.has_live_actions(race_id)
+
+
 def test_merge_and_delete_follow_the_field_not_the_dead_rows(store, make_race, ids, event):
     event_id, _ = event
     race_id = make_race("chase", [7, 12, 33], R.placings_rules())

@@ -246,6 +246,33 @@ def field_refusal(rows: Iterable[tuple[int, int | None, str]]) -> str:
     return ""
 
 
+COUNT_WORDS = {0: "no", 1: "one", 2: "two", 3: "three", 4: "four"}
+PROGRAM_HINT = "Edit Event > Program > Edit..."
+
+
+def team_size_text(name: str, count: int) -> str:
+    """``Team Blue has one rider.``: a team that is not the format's size."""
+    word = COUNT_WORDS.get(count, str(count))
+    noun = "rider" if count == 1 else "riders"
+    return f"Team {name} has {word} {noun}."
+
+
+def team_refusal(teams: Iterable[tuple[str, int]], size: int | None) -> str:
+    """Why a field of (team name, rider count) rows cannot be scored yet, or "".
+
+    A rider deleted or merged away in Edit Riders leaves their team a
+    rider short, and a result with half a team, or a team of nobody,
+    names no pair the officials placed. The fix is in the race's own
+    dialog, so the line says where.
+    """
+    if size is None:
+        return ""
+    for name, count in teams:
+        if count != size:
+            return f"{team_size_text(name, count)} {PROGRAM_HINT}"
+    return ""
+
+
 def field_clashes(rows: Iterable[tuple[int, int | None, str]]) -> list[tuple[int, list[str]]]:
     """Each number worn by more than one rider in a field, with their names, in bib order."""
     by_bib: dict[int, list[str]] = {}

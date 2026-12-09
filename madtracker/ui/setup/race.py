@@ -35,6 +35,7 @@ from madtracker.control.roster import (
     field_clash,
     field_clashes,
     team_name_problem,
+    team_size_text,
 )
 from madtracker.export import usac_csv
 from madtracker.inputs import clean_line, filter_words, is_blank, matches_filter
@@ -106,10 +107,9 @@ LOCKED_NOTE = "Scored races keep their rules."
 # Whom a race is for, as the USAC CSV words it (design section 6).
 RACE_GENDERS = ("Men", "Women", "Mixed")
 DEFAULT_RACE_GENDER = "Mixed"
+
+
 # Small counts as words, for a refusal that reads as a sentence.
-COUNT_WORDS = {0: "no", 1: "one", 2: "two", 3: "three", 4: "four"}
-
-
 def race_rules(store: Store, format_key: str, ruleset_name: str, number: int | None) -> R._Rules:
     """The ruleset's rules for this format with the race's own number on top."""
     engine = FORMAT_ENGINE[format_key]
@@ -1133,9 +1133,7 @@ class RaceDialog(QDialog):
                 return f"There are two teams named {name}."
             seen_names.add(name.casefold())
             if size is not None and len(members) != size:
-                count = COUNT_WORDS.get(len(members), str(len(members)))
-                noun = "rider" if len(members) == 1 else "riders"
-                return f"Team {name} has {count} {noun}."
+                return team_size_text(name, len(members))
             for m in members:
                 if m in placed:
                     return f"{rider_name(self.store, m)} is on team {placed[m]} and team {name}."
