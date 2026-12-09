@@ -10,6 +10,7 @@ What changed in each release build. Newest first, AI generated.
 - The scoreboard texture's **Add from File...** takes an SVG that starts with an invisible page-sized rectangle, as exports from drawing programs (eg: Adobe Illustrator) often do. Before, such a file was refused as having no filled shape.
 - A Madison whose team lost a rider (the rider was deleted in **All Riders...** before the race started) no longer starts with a short team. The race waits with its task line saying which team, eg: "Team Blue has one rider. Edit Event > Program > Edit...".
 - The header of a recorded sprint (S1, S2, and so on) is drawn in the accent color, since a click on it reopens that sprint. Before, the window's style sheet hid that color.
+- On a wide window, a race with many sprints (eg: a 36-sprint Tempo Race) no longer squeezes the rider cards until their names are cut. The cards keep every rider in view with the name whole, and the result list scrolls sideways for the later sprints.
 
 ## 1.2.0 (2026-Dec-06)
 

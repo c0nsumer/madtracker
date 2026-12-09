@@ -2775,6 +2775,43 @@ BIG_FIELD = (
 ).split(",")
 
 
+def test_a_long_race_s_sprint_columns_leave_every_card_in_view_with_its_name(make_app, tmp_path):
+    """Side by side at 1920, a 36-sprint Tempo Race of 16: the sprint columns
+    would take the cards down to one narrow column that cuts every name and
+    scrolls. The cards keep the width at which all 16 show whole, and the
+    table scrolls sideways instead."""
+    from madtracker.scoring import rules as R
+
+    c = make_app(data_dir=tmp_path / "data")
+    s = c.store
+    event_id = s.add_event("Friday Night 1", "2026-10-16").event_id
+    race = s.add_race(event_id, "Tempo", "tempo", rules=R.tempo_rules(sprint_count=36).to_dict())
+    ids = []
+    for bib, name in enumerate(BIG_FIELD[:16], 1):
+        rider = s.add_rider(*name.split(" ", 1))
+        s.add_entry(event_id, rider.rider_id, bib)
+        s.add_race_entry(race.race_id, rider.rider_id)
+        ids.append(rider.rider_id)
+    c.open_event(event_id)
+    c.main.resize(1920, 1080)
+    c.main.show()
+    c.select_race(race.race_id)
+    surface = c.main.surface
+    for n in range(9):
+        assert c.click(ids[n]), surface.problem.text()
+        assert c.record_sprint(), surface.problem.text()
+    for _ in range(3):
+        QApplication.processEvents()
+    grid, table = surface.cards, surface.table
+    assert surface.wide and len(grid.cards) == 16
+    for w in grid.cards:
+        assert w.shown_name() == w.card.entry.names[0]
+    assert not grid.verticalScrollBar().isVisible()
+    assert grid.verticalScrollBar().maximum() == 0
+    # The table gave the room: its sprint columns scroll.
+    assert table.horizontalScrollBar().maximum() > 0
+
+
 @pytest.mark.parametrize(("size", "wide"), [((1366, 740), False), ((1920, 1080), True)])
 def test_a_field_of_8_to_30_keeps_every_name_whole_and_scrolls_only_past_its_room(
     make_app, tmp_path, size, wide

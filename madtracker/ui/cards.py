@@ -822,6 +822,32 @@ class CardGrid(QScrollArea):
         bar = 0 if tall <= height else self.verticalScrollBar().sizeHint().width()
         return min(width, cols * want + (cols - 1) * style.SM + bar)
 
+    def floor_width(self, height: int) -> int:
+        """The narrowest column in which every card shows whole without scrolling.
+
+        The fewest columns whose rows fit ``height`` at the base type,
+        each as wide as the names want. A field too big for any count
+        scrolls in one column, with the bar's width.
+        """
+        global NAME_PT
+        if not self.cards:
+            return CARD_MIN_W
+        shown = NAME_PT
+        try:
+            NAME_PT = NAME_PT_BASE
+            want = self._want()
+            row = full_card_height() + style.SM
+        finally:
+            NAME_PT = shown
+        # The bar's width in every case: a column laid out while the bar
+        # still shows would otherwise be a card short of this count.
+        bar = self.verticalScrollBar().sizeHint().width()
+        for cols in range(1, 7):
+            rows = (len(self.cards) + cols - 1) // cols
+            if rows * row - style.SM + 2 <= height:
+                return cols * want + (cols - 1) * style.SM + bar
+        return want + bar
+
     def set_limit(self, limit: int | None) -> None:
         if limit == self.limit:
             return

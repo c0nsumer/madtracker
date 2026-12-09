@@ -444,7 +444,8 @@ class Surface(QFrame):
 
         The cards' share is the default; a long race's sprint columns
         take more, since the scorer checks every sprint by eye and a
-        table that scrolls sideways hides some, and a name the table
+        table that scrolls sideways hides some, down to the width at
+        which every card still shows with its name. A name the table
         would cut takes back the room the cards' names do not use. The
         cards keep one column at the least.
         """
@@ -452,7 +453,11 @@ class Surface(QFrame):
         inner = self.width() - margins.left() - margins.right() - self.body.spacing()
         cards_w = round(inner * CARDS_SHARE)
         if self.table.isVisibleTo(self):
-            cards_w = min(cards_w, inner - self.table.needed_width())
+            # The sprint columns take the cards' room only while every
+            # card stays in view with its name: the cards are where the
+            # score is entered, and a long race's table scrolls sideways.
+            floor = self.cards.floor_width(self._cards_room())
+            cards_w = min(cards_w, max(floor, inner - self.table.needed_width()))
             # A table that would cut a name takes the cards' room past
             # what their names want, as much as its names need: a card's
             # larger type is worth less than a name the scorer can read.
@@ -476,6 +481,14 @@ class Surface(QFrame):
             # Side by side the cards have the column.
             self.cards.set_limit(None)
             return
+        self.cards.set_limit(self._cards_room() - self._table_floor())
+
+    def _cards_room(self) -> int:
+        """The height the surface has for the cards, from its own layout's figures.
+
+        Not the card grid's height as it stands: that is the last
+        layout's, and the cards' room is asked for while laying out.
+        """
         lay = self.layout()
         margins = lay.contentsMargins()
         room = self.height() - margins.top() - margins.bottom()
@@ -494,7 +507,7 @@ class Surface(QFrame):
         # buttons and the two gaps around it.
         room -= lay.spacing() * shown
         room -= self.buttons.sizeHint().height() + 2 * self.left.spacing()
-        self.cards.set_limit(room - self._table_floor())
+        return room
 
     def _table_floor(self) -> int:
         """The least the table keeps: its header, from its own metrics alone.
