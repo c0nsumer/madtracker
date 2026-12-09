@@ -14,6 +14,7 @@ from madtracker.control.copying import CopyChoice
 from madtracker.control.describe import who
 from madtracker.store import Store
 from madtracker.ui import icons, style, widgets
+from madtracker.ui.review import ROW_H
 
 
 @pytest.fixture
@@ -2810,6 +2811,129 @@ def test_a_long_race_s_sprint_columns_leave_every_card_in_view_with_its_name(mak
     assert grid.verticalScrollBar().maximum() == 0
     # The table gave the room: its sprint columns scroll.
     assert table.horizontalScrollBar().maximum() > 0
+
+
+def _points_field(c, n, *, fmt="points", sprints=4, size=(1366, 768)):
+    """A race of ``n`` invented riders, selected in a shown window of ``size``."""
+    from madtracker.scoring import rules as R
+
+    s = c.store
+    event_id = s.add_event("Friday Night 1", "2026-10-16").event_id
+    rules = (R.points_race_rules if fmt == "points" else R.tempo_rules)(sprint_count=sprints)
+    race = s.add_race(event_id, "Race", fmt, rules=rules.to_dict())
+    ids = []
+    for bib, name in enumerate(BIG_FIELD[:n], 1):
+        rider = s.add_rider(*name.split(" ", 1))
+        s.add_entry(event_id, rider.rider_id, bib)
+        s.add_race_entry(race.race_id, rider.rider_id)
+        ids.append(rider.rider_id)
+    c.open_event(event_id)
+    c.main.resize(*size)
+    c.main.show()
+    c.select_race(race.race_id)
+    for _ in range(4):
+        QApplication.processEvents()
+    return ids
+
+
+@pytest.mark.parametrize("n", [16, 20])
+def test_a_field_too_big_for_the_laptop_scrolls_its_cards_and_standings_as_one(
+    make_app, tmp_path, n
+):
+    """Stacked at 1366 by 768 with no room for the standings under the
+    cards: neither scrolls inside the other. The cards show every row, the
+    standings every rider, and one bar scrolls both, with Record Sprint
+    under them where it stays."""
+    c = make_app(data_dir=tmp_path / "data")
+    ids = _points_field(c, n)
+    surface = c.main.surface
+    grid, table, pane = surface.cards, surface.table, surface.pane
+    assert not surface.wide and surface.paned
+    assert grid.height() == grid.needed_height()
+    assert grid.verticalScrollBar().maximum() == 0
+    assert table.rowCount() == n
+    assert table.viewport().height() >= table.verticalHeader().length()
+    assert table.verticalScrollBar().maximum() == 0
+    bar = pane.verticalScrollBar()
+    assert bar.isVisible() and bar.maximum() > 0
+    if n == 16:
+        # Every card is in view before anything is scrolled.
+        assert grid.mapTo(pane, QPoint(0, grid.height())).y() <= pane.viewport().height()
+    button = surface.record_button
+    assert button.isVisibleTo(surface)
+    at = button.mapTo(surface, QPoint(0, 0))
+    assert at.y() >= pane.geometry().bottom()
+    assert not surface.pinned.isVisible()
+    bar.setValue(bar.maximum())
+    QApplication.processEvents()
+    assert button.mapTo(surface, QPoint(0, 0)) == at
+    last = table.visualRect(table.model().index(n - 1, 0))
+    assert table.viewport().mapTo(pane, last.bottomLeft()).y() <= pane.viewport().height()
+    # A click scores without moving what the scorer scrolled to.
+    assert c.click(ids[0]), surface.problem.text()
+    QApplication.processEvents()
+    assert bar.value() == bar.maximum() and surface.paned
+
+
+def test_the_standings_header_stays_in_reach_when_the_pane_scrolls_past_it(make_app, tmp_path):
+    """A sprint is reopened by its header, so the header is held at the
+    pane's top once the standings' own has scrolled out, and a click on it
+    there reopens the sprint."""
+    c = make_app(data_dir=tmp_path / "data")
+    ids = _points_field(c, 20)
+    for rider_id in ids[:4]:
+        assert c.click(rider_id)
+    assert c.record_sprint()
+    QApplication.processEvents()
+    surface = c.main.surface
+    table, pinned = surface.table, surface.pinned
+    bar = surface.pane.verticalScrollBar()
+    assert surface.paned and not pinned.isVisible()
+    bar.setValue(bar.maximum())
+    QApplication.processEvents()
+    header = table.horizontalHeader()
+    assert header.mapTo(surface.pane, QPoint(0, 0)).y() < 0
+    assert pinned.isVisible() and pinned.y() == 0
+    assert pinned.size() == header.size()
+    col = table.sprint_column(1)
+    x = header.sectionViewportPosition(col) + header.sectionSize(col) // 2
+    QTest.mouseClick(pinned, Qt.MouseButton.LeftButton, pos=QPoint(x, pinned.height() // 2))
+    assert c.live.editing_sprint == 1
+    assert surface.task.text().startswith("Correcting Sprint 1:")
+    bar.setValue(0)
+    QApplication.processEvents()
+    assert not pinned.isVisible()
+
+
+def test_a_field_with_room_under_its_cards_scrolls_only_its_standings(make_app, tmp_path):
+    """Stacked with rows of room under the cards, the pane does not scroll:
+    the cards stay put and the standings scroll under them."""
+    c = make_app(data_dir=tmp_path / "data")
+    _points_field(c, 8)
+    surface = c.main.surface
+    grid, table = surface.cards, surface.table
+    assert not surface.wide and not surface.paned
+    assert not surface.pane.verticalScrollBar().isVisible()
+    assert surface.pane.verticalScrollBar().maximum() == 0
+    assert grid.height() == grid.needed_height()
+    assert table.viewport().height() >= 3 * ROW_H
+    assert not surface.pinned.isVisible() and not surface.table_bar.isVisible()
+
+
+def test_a_long_race_s_standings_scroll_sideways_by_a_bar_under_the_pane(make_app, tmp_path):
+    """The standings' own sideways bar would sit at the list's end, out of
+    view until the pane is scrolled there: the bar under the pane moves the
+    sprint columns from anywhere."""
+    c = make_app(data_dir=tmp_path / "data")
+    _points_field(c, 16, fmt="tempo", sprints=36)
+    surface = c.main.surface
+    table, bar = surface.table, surface.table_bar
+    own = table.horizontalScrollBar()
+    assert surface.paned and own.maximum() > 0 and not own.isVisible()
+    assert bar.isVisible() and bar.maximum() == own.maximum()
+    assert bar.geometry().top() >= surface.pane.geometry().bottom()
+    bar.setValue(bar.maximum())
+    assert own.value() == own.maximum()
 
 
 @pytest.mark.parametrize(("size", "wide"), [((1366, 740), False), ((1920, 1080), True)])

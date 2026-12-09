@@ -11,6 +11,7 @@ What changed in each release build. Newest first, AI generated.
 - A Madison whose team lost a rider (the rider was deleted in **All Riders...** before the race started) no longer starts with a short team. The race waits with its task line saying which team, eg: "Team Blue has one rider. Edit Event > Program > Edit...".
 - The header of a recorded sprint (S1, S2, and so on) is drawn in the accent color, since a click on it reopens that sprint. Before, the window's style sheet hid that color.
 - On a wide window, a race with many sprints (eg: a 36-sprint Tempo Race) no longer squeezes the rider cards until their names are cut. The cards keep every rider in view with the name whole, and the result list scrolls sideways for the later sprints.
+- On a laptop-sized window, a field too big to leave room for the result list under the rider cards (9 riders and up at 1366x768) now scrolls the cards and the list together with one scroll bar. Before, the list was a strip a row or two tall, or only its header. **Record Sprint** and **Mark Final** sit under the list on such a window and stay put, the list's column header stays at the top while scrolled, and smaller fields scroll the list on its own as before.
 
 ## 1.2.0 (2026-Dec-06)
 

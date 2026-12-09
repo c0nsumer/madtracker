@@ -690,6 +690,8 @@ class RiderCard(OneClickButton):
 class CardGrid(QScrollArea):
     """The cards in rows that follow the width, scrolling only past a full field."""
 
+    # The height of all the rows changed: the surface shares its room by it.
+    needed_changed = Signal()
     pressed_entrant = Signal(int)
     action = Signal(int, str)
 
@@ -715,6 +717,11 @@ class CardGrid(QScrollArea):
         # column's whole height and scrolls past it, and nothing caps a
         # card's height.
         self.fill = False
+        # Above the table in the surface's one scrolling pane: the grid
+        # is as tall as its rows and never scrolls on its own, since a
+        # scroll inside a scroll takes the wheel from the pane.
+        self.whole = False
+        self._needed = 0
 
     def set_cards(self, cards: list[Card]) -> None:
         """Show these cards: an entrant's card already shown takes its new state in place.
@@ -848,10 +855,12 @@ class CardGrid(QScrollArea):
                 return cols * want + (cols - 1) * style.SM + bar
         return want + bar
 
-    def set_limit(self, limit: int | None) -> None:
-        if limit == self.limit:
+    def set_limit(self, limit: int | None, *, whole: bool = False) -> None:
+        """The room the cards are sized for, and whether the grid shows every row past it."""
+        if limit == self.limit and whole == self.whole:
             return
         self.limit = limit
+        self.whole = whole
         self._size_cards()
         self._fit_height()
 
@@ -982,9 +991,17 @@ class CardGrid(QScrollArea):
 
     def _fit_height(self) -> None:
         need = self.needed_height()
+        if need != self._needed:
+            self._needed = need
+            self.needed_changed.emit()
         if self.fill:
             self.setMinimumHeight(0)
             self.setMaximumHeight(QWIDGETSIZE_MAX)
+            self.body.setMinimumHeight(need)
+            return
+        if self.whole:
+            self.setMinimumHeight(need)
+            self.setMaximumHeight(need)
             self.body.setMinimumHeight(need)
             return
         cap = self._cap() or need

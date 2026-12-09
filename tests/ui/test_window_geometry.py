@@ -59,7 +59,10 @@ def test_a_later_start_opens_where_the_window_was_last_quit(make_app, settings, 
     c.start()
     QApplication.processEvents()
     c.main.showNormal()
-    c.main.setGeometry(40, 50, 600, 400)
+    # Taller than the window's least height as it is built, which is
+    # more than its least once started: the preview is at its full
+    # height until the pane's width gives it a shorter one.
+    c.main.setGeometry(40, 50, 600, 560)
     QApplication.processEvents()
     # The window's minimum size may widen what was asked for, and the
     # offscreen screen (800x800) is smaller than that minimum, so Qt's

@@ -3670,7 +3670,10 @@ def test_the_surface_goes_side_by_side_from_1300_px(app):
     QApplication.processEvents()
     assert not s.wide
     assert s.buttons.indexOf(s.final_button) >= 0 and not s.final_box.isVisibleTo(s)
-    assert s.left_box.isVisibleTo(s) and s.final_button.isVisibleTo(s)
+    # Stacked, the buttons' row is under the pane the cards and the
+    # standings share, so it stays put when they scroll.
+    assert s.final_button.isVisibleTo(s)
+    assert s.buttons_box.parent() is s and s.buttons_box.y() >= s.pane.geometry().bottom()
     assert s.record_button.minimumHeight() == su.PRIMARY_H
 
 

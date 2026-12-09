@@ -11,7 +11,7 @@ or a row, or a sprint column header. A refused click says why in the
 one red line under the task line, which is empty otherwise.
 """
 
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QBoxLayout,
@@ -20,8 +20,11 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QPushButton,
+    QScrollArea,
+    QScrollBar,
     QSizePolicy,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -30,7 +33,7 @@ from madtracker.control.race import REST_TOGETHER_LABEL, Screen
 from madtracker.ui import style, widgets
 from madtracker.ui.cards import CARD_MIN_W, CardGrid
 from madtracker.ui.icons import mdi, set_button_icon
-from madtracker.ui.review import ResultTable
+from madtracker.ui.review import ROW_H, ResultTable
 from madtracker.ui.widgets import ElidedLabel, OneClickButton
 
 TITLE_PT = 18
@@ -96,6 +99,10 @@ PRIMARY_H = 44
 WIDE_W = 1300
 WIDE_PRIMARY_H = 60
 CARDS_SHARE = 0.6
+# Stacked, the standings scroll on their own only with this many rows of
+# room under the cards; with less, the cards and the standings scroll as
+# one, since a list read through a slot of a row or two is not read.
+OWN_SCROLL_ROWS = 3
 
 
 def restyle(widget: QWidget, sheet: str) -> None:
@@ -152,6 +159,64 @@ class TaskLabel(QLabel):
             event.ignore()
 
 
+class PinnedHeader(QWidget):
+    """The standings' column header, held at the top of the pane once their own has scrolled out.
+
+    The pane scrolls the cards and the standings as one, and a sprint
+    is reopened by its header, so the header stays in reach however far
+    the list is scrolled. It is the table's own header drawn again, and
+    a click here is a click there.
+    """
+
+    def __init__(self, table: ResultTable, pane: QScrollArea) -> None:
+        super().__init__(pane)
+        self.table = table
+        self.pane = pane
+        self.hide()
+        header = table.horizontalHeader()
+        header.sectionResized.connect(lambda *_: self.update())
+        table.horizontalScrollBar().valueChanged.connect(lambda *_: self.update())
+        pane.verticalScrollBar().valueChanged.connect(lambda *_: self.place())
+
+    def place(self, shown: bool = True) -> None:
+        """Over the pane's top edge while the table's header is above it and its rows are not."""
+        header = self.table.horizontalHeader()
+        top = header.mapTo(self.pane, QPoint(0, 0))
+        bottom = self.table.mapTo(self.pane, QPoint(0, self.table.height())).y()
+        out = shown and self.table.isVisibleTo(self.pane)
+        out = out and top.y() < 0 and bottom > header.height()
+        if out:
+            self.setGeometry(top.x(), 0, header.width(), header.height())
+            self.raise_()
+            self.update()
+        self.setVisible(out)
+
+    def _section(self, x: int) -> int:
+        return self.table.horizontalHeader().logicalIndexAt(x)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.drawPixmap(0, 0, self.table.horizontalHeader().grab())
+
+    def mouseReleaseEvent(self, event) -> None:
+        header = self.table.horizontalHeader()
+        section = self._section(event.position().toPoint().x())
+        if (
+            header.sectionsClickable()
+            and section >= 0
+            and self.rect().contains(event.position().toPoint())
+        ):
+            header.sectionClicked.emit(section)
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.ToolTip:
+            section = self._section(event.pos().x())
+            item = self.table.horizontalHeaderItem(section) if section >= 0 else None
+            QToolTip.showText(event.globalPos(), item.toolTip() if item else "", self)
+            return True
+        return super().event(event)
+
+
 class Surface(QFrame):
     card_clicked = Signal(int)
     rider_action = Signal(int, str)
@@ -168,6 +233,7 @@ class Surface(QFrame):
         super().__init__(parent)
         self.setObjectName("pane")
         self.screen: Screen | None = None
+        self.screen_race: int | None = None
 
         self.title = ElidedLabel("")
         self.title.setObjectName("raceTitle")
@@ -258,15 +324,20 @@ class Surface(QFrame):
         # Reopen, where Space or Enter would reopen the race.
         for b in self._buttons():
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        # The row under the cards: what records them. Stacked, the
-        # finishing buttons sit in it too; side by side they go under the
-        # table they close.
+        # The row that records the cards: under them side by side, and
+        # under the whole pane stacked, so it stays put while the pane
+        # scrolls. Stacked, the finishing buttons sit in it too; side by
+        # side they go under the table they close.
         buttons = QHBoxLayout()
+        buttons.setContentsMargins(0, 0, 0, 0)
         buttons.addStretch(1)
         buttons.addWidget(self.cancel_button)
         buttons.addWidget(self.record_button)
         buttons.addWidget(self.rest_button)
         self.buttons = buttons
+        self.buttons_box = QWidget()
+        self.buttons_box.setLayout(buttons)
+        self.buttons_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.final_row = QHBoxLayout()
         self.final_row.addStretch(1)
         self.final_box = QWidget()
@@ -281,12 +352,12 @@ class Surface(QFrame):
         # Two parts: the cards to click, and the standings to read. Side
         # by side when the surface is wide enough for both (a 1920
         # display), the cards above the standings when it is not (a 1366
-        # laptop), where they share the height.
+        # laptop), where they share the height and, when the field is
+        # too big for that, scroll as one.
         self.left = QVBoxLayout()
         self.left.setContentsMargins(0, 0, 0, 0)
         self.left.setSpacing(8)
         self.left.addWidget(self.cards, 1)
-        self.left.addLayout(buttons)
         self.left_box = QWidget()
         self.left_box.setLayout(self.left)
         self.right = QVBoxLayout()
@@ -297,11 +368,40 @@ class Surface(QFrame):
         self.right_box = QWidget()
         self.right_box.setLayout(self.right)
         self.body = QBoxLayout(QBoxLayout.Direction.TopToBottom)
+        self.body.setContentsMargins(0, 0, 0, 0)
         self.body.setSpacing(8)
         self.body.addWidget(self.left_box, 0)
         self.body.addWidget(self.right_box, 1)
-        self.wide = False
-        self._arrange(False)
+        body_box = QWidget()
+        body_box.setObjectName("central")
+        body_box.setLayout(self.body)
+        # One scroll for both parts: a field too big for the window
+        # scrolls its cards and its standings together, never one inside
+        # the other.
+        self.pane = QScrollArea()
+        self.pane.setWidgetResizable(True)
+        self.pane.setFrameShape(QFrame.Shape.NoFrame)
+        self.pane.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.pane.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.pane.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # No least height of its own: the pane scrolls what does not
+        # fit, so it never holds the window open.
+        self.pane.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.pane.setWidget(body_box)
+        self.paned = False
+        self.pinned = PinnedHeader(self.table, self.pane)
+        # The standings' sideways bar while the pane scrolls them: their
+        # own would sit at the list's end, out of view until scrolled to.
+        self.table_bar = QScrollBar(Qt.Orientation.Horizontal)
+        self.table_bar.setVisible(False)
+        own = self.table.horizontalScrollBar()
+        own.rangeChanged.connect(lambda *_: self._sync_table_bar())
+        own.valueChanged.connect(self.table_bar.setValue)
+        self.table_bar.valueChanged.connect(own.setValue)
+        self.cards.needed_changed.connect(self._share_room)
+        # The cards' room is less the header's height, which the header
+        # has only once it is styled and shown.
+        self.table.horizontalHeader().installEventFilter(self)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 12, 16, 12)
@@ -310,7 +410,10 @@ class Surface(QFrame):
         lay.addWidget(self.description)
         lay.addLayout(task_row)
         lay.addWidget(self.problem)
-        lay.addLayout(self.body, 1)
+        lay.addWidget(self.pane, 1)
+        lay.addWidget(self.table_bar)
+        self.wide = False
+        self._arrange(False)
         self.show_screen(None)
 
     def _arrange(self, wide: bool) -> None:
@@ -322,6 +425,14 @@ class Surface(QFrame):
             self.final_row.removeWidget(b)
             (self.final_row if wide else self.buttons).addWidget(b)
         self.final_box.setVisible(wide)
+        # The buttons' row moves before any height is set on a button:
+        # a widget given another parent is styled again, and the sheet's
+        # own height for a button would replace the one set here.
+        self.left.removeWidget(self.buttons_box)
+        self.layout().removeWidget(self.buttons_box)
+        (self.left if wide else self.layout()).addWidget(self.buttons_box)
+        for b in (self.cancel_button, self.final_button, self.reopen_button):
+            b.setMinimumHeight(PRIMARY_H)
         # Side by side, Record Sprint is the column's full width and
         # taller: the one button every sprint ends on, a thumb's target.
         for b in (self.record_button, self.rest_button):
@@ -334,6 +445,7 @@ class Surface(QFrame):
             # expands too and would take half the row.
             self.buttons.setStretchFactor(b, 1 if wide else 0)
         self.buttons.setStretch(0, 0 if wide else 1)
+        self._set_paned(False)
         if wide:
             self.body.setDirection(QBoxLayout.Direction.LeftToRight)
             self.left.setStretch(0, 1)
@@ -362,6 +474,7 @@ class Surface(QFrame):
             for w in (self.cards, *self._buttons()):
                 w.setVisible(False)
             self.table.setVisible(False)
+            self._set_paned(False)
             self.title.setText("")
             self.detail.setText("")
             self.description.setText("")
@@ -373,6 +486,10 @@ class Surface(QFrame):
             self.task_dots.setVisible(False)
             self.update()
             return
+        if self.screen_race != screen.race_id:
+            # Another race starts at its top.
+            self.screen_race = screen.race_id
+            self.pane.verticalScrollBar().setValue(0)
         self.title.setText(screen.title)
         # The format only when the title is not already the format (an
         # unnamed race), as on the board.
@@ -415,7 +532,7 @@ class Surface(QFrame):
         self.reopen_button.setVisible(screen.reopen)
         # Side by side, a result with no cards left gives the standings
         # the whole width.
-        self.left_box.setVisible(not self.wide or bool(screen.cards))
+        self.left_box.setVisible(bool(screen.cards))
         self.table.setVisible(True)
         self.table.show_screen(screen)
         if self.wide:
@@ -428,8 +545,6 @@ class Surface(QFrame):
         wide = self.width() >= WIDE_W
         if wide != self.wide:
             self._arrange(wide)
-            if self.screen is not None:
-                self.left_box.setVisible(not wide or bool(self.screen.cards))
         if wide:
             self._split_columns()
         self._fit_cards()
@@ -438,6 +553,12 @@ class Surface(QFrame):
         super().showEvent(event)
         if self.wide:
             self._split_columns()
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Type.Resize and obj is self.table.horizontalHeader():
+            if event.size().height() != event.oldSize().height():
+                self._fit_cards()
+        return super().eventFilter(obj, event)
 
     def _split_columns(self) -> None:
         """Side by side: the standings get what their columns need, the cards the rest.
@@ -471,17 +592,60 @@ class Surface(QFrame):
         """Stacked: the cards take the surface's room, less the standings' header.
 
         The cards are where the score is entered, so a field too big for
-        the screen keeps its cards in view and the standings scroll. The
-        room is the same on the race's first screen as after any click,
-        whatever the standings hold, so the cards are one size for the
-        whole race and nothing moves under the scorer's hand.
+        the screen keeps its cards in view. The room is the same on the
+        race's first screen as after any click, whatever the standings
+        hold, so the cards are one size for the whole race and nothing
+        moves under the scorer's hand.
         """
         screen = self.screen
         if self.wide or screen is None or not screen.cards:
             # Side by side the cards have the column.
             self.cards.set_limit(None)
+        else:
+            self.cards.set_limit(self._cards_room() - self._table_floor(), whole=True)
+        self._share_room()
+
+    def _share_room(self) -> None:
+        """Stacked: the standings scroll under the cards, or both scroll as one.
+
+        By the room the cards leave, which is the field's and the
+        window's and not the race's progress, so a race keeps one way
+        from its first screen to its last click.
+        """
+        screen = self.screen
+        if self.wide or screen is None or not screen.cards:
+            self._set_paned(False)
             return
-        self.cards.set_limit(self._cards_room() - self._table_floor())
+        left_over = self._cards_room() - self.cards.needed_height()
+        self._set_paned(left_over < self._table_floor() + OWN_SCROLL_ROWS * ROW_H)
+
+    def _set_paned(self, paned: bool) -> None:
+        """The pane scrolls the cards and the whole standings as one, or the standings scroll alone."""
+        if paned != self.paned:
+            self.paned = paned
+            # The bar is there for the whole race: one that came as the
+            # standings filled would narrow the cards under the hand.
+            self.pane.setVerticalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOn
+                if paned
+                else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            )
+            self.pane.verticalScrollBar().setValue(0)
+            self.table.set_whole(paned)
+        if not paned:
+            # The layout's floor for the table: its header.
+            self.table.setMinimumHeight(self._table_floor())
+        self._sync_table_bar()
+        self.pinned.place(paned)
+
+    def _sync_table_bar(self) -> None:
+        own = self.table.horizontalScrollBar()
+        bar = self.table_bar
+        bar.setRange(own.minimum(), own.maximum())
+        bar.setPageStep(own.pageStep())
+        bar.setSingleStep(own.singleStep())
+        bar.setValue(own.value())
+        bar.setVisible(self.paned and own.maximum() > 0)
 
     def _cards_room(self) -> int:
         """The height the surface has for the cards, from its own layout's figures.
@@ -496,17 +660,24 @@ class Surface(QFrame):
         shown = 0
         for i in range(lay.count()):
             item = lay.itemAt(i)
-            if item.isEmpty() or item.layout() is self.body:
+            # The sideways bar comes and goes with the columns, and the
+            # cards do not resize for it. The buttons' row is counted
+            # below, in view or not yet: the room is the same either way.
+            if item.isEmpty() or item.widget() in (self.pane, self.table_bar, self.buttons_box):
                 continue
             shown += 1
             if item.hasHeightForWidth():
                 room -= item.heightForWidth(width)
             else:
                 room -= item.sizeHint().height()
-        # The gaps above the body, then inside it: the cards' row of
-        # buttons and the two gaps around it.
+        # The gaps above the pane, then the buttons' row and its gap:
+        # under the cards side by side, under the pane stacked.
         room -= lay.spacing() * shown
-        room -= self.buttons.sizeHint().height() + 2 * self.left.spacing()
+        room -= self.buttons.sizeHint().height()
+        room -= self.left.spacing() if self.wide else lay.spacing()
+        if not self.wide:
+            # The gap between the cards and the standings.
+            room -= self.body.spacing()
         return room
 
     def _table_floor(self) -> int:
@@ -517,11 +688,7 @@ class Surface(QFrame):
         """
         t = self.table
         header = t.horizontalHeader()
-        need = max(header.height(), header.sizeHint().height()) + 2 * t.frameWidth()
-        # The layout's floor for the table too: with a taller one of its
-        # own, the window would have to grow to hold both.
-        t.setMinimumHeight(need)
-        return need
+        return max(header.height(), header.sizeHint().height()) + 2 * t.frameWidth()
 
     def stripe_color(self) -> str | None:
         """The top stripe's color, the state's; none with no race up."""

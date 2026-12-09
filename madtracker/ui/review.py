@@ -28,7 +28,7 @@ from madtracker.control.describe import STATUS_WORDS
 from madtracker.control.race import BREAK_TIE, MOVE_TO, REVIEW_ACTIONS, ResultRow, Screen
 from madtracker.control.race_words import MENU_SECTIONS
 from madtracker.ui import style, widgets
-from madtracker.ui.cards import chip_size, draw_chip
+from madtracker.ui.cards import QWIDGETSIZE_MAX, chip_size, draw_chip
 from madtracker.ui.widgets import (
     ID_ROLE,
     dots_button,
@@ -323,6 +323,9 @@ class ResultTable(QTableWidget):
         # Counts the fills, so a row lit for its menu knows whether the
         # menu's own action refilled it under the light.
         self._fills = 0
+        # In the surface's one scrolling pane the table is as tall as
+        # its rows and the pane scrolls it, never the table itself.
+        self.whole = False
         self.setHorizontalHeader(_SprintHeader(self))
         self.horizontalHeader().sectionClicked.connect(self._header_clicked)
         # A note row's height follows its column's width, whatever changed
@@ -589,6 +592,25 @@ class ResultTable(QTableWidget):
                 height = TEAM_ROW_H if under else ROW_H
             if self.rowHeight(r) != height:
                 self.setRowHeight(r, height)
+        self._fit_whole()
+
+    def set_whole(self, whole: bool) -> None:
+        """As tall as every row, with no scrolling of its own, or sized by the layout."""
+        self.whole = whole
+        policy = (
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff if whole else Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self.setVerticalScrollBarPolicy(policy)
+        self.setHorizontalScrollBarPolicy(policy)
+        self._fit_whole()
+
+    def _fit_whole(self) -> None:
+        if not self.whole:
+            self.setMaximumHeight(QWIDGETSIZE_MAX)
+            return
+        header = self.horizontalHeader()
+        height = max(header.height(), header.sizeHint().height()) + 2 * self.frameWidth()
+        self.setFixedHeight(height + self.verticalHeader().length())
 
     def needed_width(self) -> int:
         """The width at which every column shows and the names are at their floor.
